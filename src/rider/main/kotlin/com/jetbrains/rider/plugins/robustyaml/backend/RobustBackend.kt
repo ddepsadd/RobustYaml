@@ -23,6 +23,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -59,10 +60,21 @@ class RobustBackend(private val project: Project, private val scope: CoroutineSc
         return null
     }
 
+    /**
+     * The fields for a hover, waited for — but not forever. The call is queued on the protocol
+     * scheduler, and that scheduler is `RdDispatcher`: its `queue` puts the action on its own queue
+     * and reposts it with `invokeLater` under `currentModalityAndCondition`, which is `nonModal()`
+     * unless Rider has permitted the dialog on screen. The merge dialog is modal and not permitted,
+     * so behind it the call is never even sent, and a hover that awaited it spun until the dialog
+     * closed. Past [HOVER_WAIT] the hover is built from the indices alone, the same way it is built
+     * without a solution; the call itself is not cancelled — it belongs to the service scope, not
+     * to this waiter — so its answer still lands in the cache for the next hover.
+     */
     suspend fun typeFields(className: String, path: List<String> = emptyList()): List<RobustDataField> {
         if (!project.hasSolution) return emptyList()
         val key = keyOf(className, path)
-        return cache.computeIfAbsent(key) { load(it, className, path) }.await()
+        val pending = cache.computeIfAbsent(key) { load(it, className, path) }
+        return withTimeoutOrNull(HOVER_WAIT) { pending.await() } ?: emptyList()
     }
 
     suspend fun field(className: String, path: List<String>, field: String): RobustDataField? =
@@ -155,6 +167,7 @@ class RobustBackend(private val project: Project, private val scope: CoroutineSc
 
     companion object {
         private const val RESTART_DELAY = 300L
+        private const val HOVER_WAIT = 3_000L
 
         private val logger = logger<RobustBackend>()
 

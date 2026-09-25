@@ -73,7 +73,7 @@ What stands in place of that review is measurement. Rules that depend on data ar
 they are run against a full content checkout — some 30 000 prototypes and 56 000 localization
 messages — and kept only once the false positives reach zero. Several of those runs are guards that
 fail if they ever stop reaching it, which is why they are in CI and in the release. Rules that depend
-on the shape of the tree, where a measurement is blind, are covered by 220 tests. And every decision
+on the shape of the tree, where a measurement is blind, are covered by 226 tests. And every decision
 that reads as arbitrary has its reason and the number it was measured on written down in
 `.claude/CLAUDE.md`, which is checked in for exactly that purpose.
 
@@ -85,7 +85,7 @@ If you write Kotlin, a review is the most useful thing this repository can be gi
 
 ```
 ./gradlew :runIde        # sandbox
-./gradlew :test          # 220 cases over PSI and the editor handlers
+./gradlew :test          # 226 cases over PSI and the editor handlers
 tools/measure/run.sh <path to an SS14 checkout>
 ```
 

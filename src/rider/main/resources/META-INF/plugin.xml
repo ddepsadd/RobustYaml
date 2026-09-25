@@ -37,7 +37,6 @@
         implementation="com.jetbrains.rider.plugins.robustyaml.editor.RobustPrototypeStructureView" />
     <liveTemplateContext
         contextId="ROBUST_PROTOTYPE"
-        baseContextId="YAML"
         implementation="com.jetbrains.rider.plugins.robustyaml.editor.RobustTemplateContext" />
     <liveTemplateMacro
         implementation="com.jetbrains.rider.plugins.robustyaml.editor.RobustSequenceDashMacro" />
@@ -80,6 +79,9 @@
         implementation="com.jetbrains.rider.plugins.robustyaml.navigation.RobustRenameProcessor" />
     <renamePsiElementProcessor
         implementation="com.jetbrains.rider.plugins.robustyaml.navigation.RobustLocaleRenameProcessor" />
+    <renamePsiElementProcessor
+        order="first"
+        implementation="com.jetbrains.rider.plugins.robustyaml.navigation.RobustSpriteStateRenameProcessor" />
     <renameHandler
         implementation="com.jetbrains.rider.plugins.robustyaml.navigation.RobustLocaleRenameHandler" />
     <renameInputValidator

@@ -132,6 +132,33 @@ class RobustYamlValueIndexTest {
         assertEquals(setOf("Sprite"), keys - "entity")
     }
 
+    @Test
+    fun `sprite states are keyed apart from ids and messages`() {
+        val keys = values(
+            """
+            - type: Sprite
+              sprite: Objects/Tools/crowbar.rsi
+              state: icon
+              layers:
+              - state: equipped-BELT
+            """,
+        )
+
+        assertTrue(keys.containsAll(listOf(RobustYamlValueIndex.stateKey("icon"), RobustYamlValueIndex.stateKey("equipped-BELT"))))
+        // A plain lower-case word is neither an id nor a message; only the state key carries it.
+        assertFalse("icon" in keys)
+    }
+
+    @Test
+    fun `a state in csharp is keyed beside the path that owns it`() {
+        val keys = RobustYamlValueIndex.values(
+            """new SpriteSpecifier.Rsi(new ResPath("/Textures/Interface/Misc/job_icons.rsi"), "Syndicate");""",
+            "cs",
+        ).keys
+
+        assertEquals(setOf(RobustYamlValueIndex.stateKey("Syndicate")), keys)
+    }
+
     private fun values(text: String): Set<String> =
         RobustYamlValueIndex.values(text.trimIndent()).keys
 }

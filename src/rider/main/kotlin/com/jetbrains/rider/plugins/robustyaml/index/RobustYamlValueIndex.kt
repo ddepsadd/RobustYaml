@@ -22,7 +22,7 @@ import com.jetbrains.rider.plugins.robustyaml.lookup.RobustGuidebook
 class RobustYamlValueIndex : ScalarIndexExtension<String>() {
     override fun getName(): ID<String, Void> = NAME
 
-    override fun getVersion(): Int = 6
+    override fun getVersion(): Int = 7
 
     override fun dependsOnFileContent(): Boolean = true
 
@@ -63,6 +63,15 @@ class RobustYamlValueIndex : ScalarIndexExtension<String>() {
 
         const val YAML_EXTENSION = "yml"
 
+        private const val STATE_KEY = "state"
+
+        /**
+         * The key a sprite state is indexed under. Unlike ids, the text alone does not say which
+         * `.rsi` the state belongs to — `icon` is a state of thousands of them — so the index only
+         * narrows the files, and the walk over them decides.
+         */
+        fun stateKey(state: String): String = "state:$state"
+
         /**
          * A guidebook document names prototypes too — `<GuideEntityEmbed Entity="Crowbar"/>` — and
          * without them the whole guide is invisible to Find Usages and to a rename.
@@ -77,7 +86,13 @@ class RobustYamlValueIndex : ScalarIndexExtension<String>() {
                 RobustGuidebook.ids(text).associateWith { null }
 
             extension.equals(RobustCodeLinks.EXTENSION, ignoreCase = true) ->
-                RobustCodeLinks.ids(text).associate { it.value to null }
+                RobustCodeLinks.links(text).mapNotNull { link ->
+                    when (link.kind) {
+                        CodeLinkKind.PROTOTYPE_ID -> link.value
+                        CodeLinkKind.SPRITE_STATE -> stateKey(link.value)
+                        CodeLinkKind.PATH -> null
+                    }
+                }.associateWith { null }
 
             else -> values(text)
         }
@@ -91,6 +106,14 @@ class RobustYamlValueIndex : ScalarIndexExtension<String>() {
                 if (MESSAGE_ID.matches(name)) keys[name] = null
 
                 val value = match.groupValues[2]
+
+                // A state is a file name inside an `.rsi` — `icon`, `middle`, `0` — and fits neither
+                // shape below, so it is keyed apart. The prefix cannot collide with an id or a
+                // message: neither form allows a colon.
+                if (name == STATE_KEY && !value.startsWith('[')) {
+                    val state = value.trim('"', '\'')
+                    if (state.isNotEmpty()) keys[stateKey(state)] = null
+                }
                 val items =
                     if (value.startsWith('[')) value.trim('[', ']').split(',')
                     else listOf(value)
