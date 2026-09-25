@@ -1,5 +1,5 @@
 <plugins>
-  <plugin id="com.jetbrains.rider.plugins.robustyaml" url="https://github.com/ddepsadd/RobustYaml/releases/download/1.0.0/ReSharperPlugin.RobustYaml-1.0.0.zip" version="1.0.0">
+  <plugin id="com.jetbrains.rider.plugins.robustyaml" url="https://github.com/ddepsadd/RobustYaml/releases/download/1.0.1/ReSharperPlugin.RobustYaml-1.0.1.zip" version="1.0.1">
     <name>RobustYaml</name>
     <vendor>Depsad</vendor>
     <idea-version since-build="262" until-build="262.*"/>
@@ -33,6 +33,9 @@ them anyway, so everything works on a checkout opened the usual way.</p>
 <p>The checks come from the engine's own serializers and are measured against a full content
 checkout: 30 000 prototypes and 56 000 localization messages, with the false positives driven to
 zero before a check ships.</p>]]></description>
-    <change-notes><![CDATA[- First release of the plugin. Is everything new (&gt;w,&lt;)?]]></change-notes>
+    <change-notes><![CDATA[- Sprite states can be renamed: the frame, `meta.json` and every `state:` that uses it move together.<br />
+- Hovers no longer hang behind modal dialogs such as the merge conflict resolver.<br />
+- Live templates no longer fail on a missing YAML base context.<br />
+<br />]]></change-notes>
   </plugin>
 </plugins>
