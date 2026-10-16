@@ -6,7 +6,11 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.psi.util.CachedValueProvider
 import com.intellij.psi.util.CachedValuesManager
+import com.jetbrains.rider.plugins.robustyaml.RobustYamlContext
 import com.jetbrains.rider.plugins.robustyaml.project.RobustPrototypeRootsProvider
+import org.jetbrains.yaml.psi.YAMLKeyValue
+import org.jetbrains.yaml.psi.YAMLScalar
+import org.jetbrains.yaml.psi.YAMLSequenceItem
 
 object RobustResources {
     fun roots(project: Project): List<VirtualFile> =
@@ -17,9 +21,33 @@ object RobustResources {
             )
         }
 
+    /**
+     * Whether [scalar] is a path the engine resolves in the resources. The five key names the plugin
+     * started with stay — `sprite`, `rsiPath`, `path`, `sound`, `texturePath` — and to them come the
+     * names every datafield declares as a path and nothing declares otherwise
+     * ([RobustDataFields.pathKeys]): 386 of them in ss14-wega, 53 written in the content with 740
+     * values, every one of which resolves. A collection of paths is written as items, so an item of a
+     * sequence under such a key counts too.
+     */
+    fun isPathValue(scalar: YAMLScalar): Boolean {
+        if (RobustYamlContext.isResourcePathValue(scalar)) return true
+        val keyValue = when (val parent = scalar.parent) {
+            is YAMLKeyValue -> parent.takeIf { it.value === scalar }
+            is YAMLSequenceItem -> parent.parent?.parent as? YAMLKeyValue
+            else -> null
+        } ?: return false
+        return keyValue.keyText in RobustDataFields.pathKeys(scalar.project)
+    }
+
     fun resolve(project: Project, path: String): VirtualFile? {
         if (!looksLikePath(path)) return null
-        val relative = if (path.startsWith("/")) path.substring(1) else "$TEXTURES_DIR/$path"
+        // `ResPathSerializer` roots a relative path at `/Textures` unless its first segment already is
+        // `Textures` (compared without case) — prefixing it twice would send `Textures/x.png` nowhere.
+        val relative = when {
+            path.startsWith("/") -> path.substring(1)
+            path.substringBefore('/').equals(TEXTURES_DIR, ignoreCase = true) -> path
+            else -> "$TEXTURES_DIR/$path"
+        }
         return roots(project).firstNotNullOfOrNull { it.findFileByRelativePath(relative) }
     }
 

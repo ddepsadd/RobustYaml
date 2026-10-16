@@ -8,6 +8,10 @@
 
   <dependencies>
     <module name="intellij.yaml" />
+    <!-- `YAMLCustomStructureViewFactory` lives in the backend module of YAML, not in `intellij.yaml`:
+         without it the class of the Structure View fails to load (NoClassDefFoundError) and the
+         extension is dropped. It is the only class of the module the plugin references. -->
+    <module name="intellij.yaml.backend" />
   </dependencies>
 
   <extensions defaultExtensionNs="com.intellij">
@@ -25,8 +29,9 @@
         implementation="com.jetbrains.rider.plugins.robustyaml.project.RobustSolutionExplorerProblems" />
     <colorSettingsPage
         implementation="com.jetbrains.rider.plugins.robustyaml.highlighting.RobustYamlColorSettingsPage" />
-    <colorProvider
-        implementation="com.jetbrains.rider.plugins.robustyaml.highlighting.RobustColorProvider" />
+    <codeInsight.lineMarkerProvider
+        language="yaml"
+        implementationClass="com.jetbrains.rider.plugins.robustyaml.highlighting.RobustColorGutter" />
     <codeInsight.lineMarkerProvider
         language="yaml"
         implementationClass="com.jetbrains.rider.plugins.robustyaml.highlighting.RobustSpriteGutter" />
@@ -54,6 +59,7 @@
         implementation="com.jetbrains.rider.plugins.robustyaml.index.RobustComponentNameIndex" />
     <fileBasedIndex
         implementation="com.jetbrains.rider.plugins.robustyaml.index.RobustPrototypeKindIndex" />
+    <fileBasedIndex implementation="com.jetbrains.rider.plugins.robustyaml.index.RobustEnumIndex" />
     <fileBasedIndex
         implementation="com.jetbrains.rider.plugins.robustyaml.index.RobustPrototypeIdIndex" />
     <fileBasedIndex

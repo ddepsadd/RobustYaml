@@ -178,8 +178,15 @@ object RobustYamlContext {
      */
     fun parentIds(mapping: YAMLMapping): List<String> {
         val parents = mutableListOf<String>()
-        when (val value = mapping.getKeyValueByKey(PARENT_KEY)?.value) {
+        val key = mapping.getKeyValueByKey(PARENT_KEY)
+        when (val value = key?.value) {
             is YAMLSequence -> value.items.mapNotNullTo(parents) { resolvedText(it.value) }
+            // `parent: !type:CreateVariants` gives each variant its own list (`vox.yml`, `freezer.yml`);
+            // every one of them is an ancestor of some variant, and the walks that ask — components,
+            // required fields, sprites — want the union rather than nothing at all.
+            is YAMLMapping -> if (isVariants(key)) {
+                PsiTreeUtil.findChildrenOfType(value, YAMLScalar::class.java).mapTo(parents) { it.textValue }
+            }
             else -> resolvedText(value)?.let { parents += it }
         }
         return parents.map { it.trim() }.filter { it.isNotEmpty() }
@@ -208,7 +215,20 @@ object RobustYamlContext {
         return !isPrototypeIdDeclaration(keyValue)
     }
 
-    fun owningKey(scalar: YAMLScalar): YAMLKeyValue? =
+    /**
+     * The key a value is written under. A value listed under `graph: !type:CreateVariants` belongs to
+     * `graph`, not to the `values:` or `sequences:` it is spelled in: the loader puts the i-th item in
+     * place of the tagged mapping before any serializer sees it. The variants `id:` is the exception —
+     * its items declare prototypes rather than fill a field, see [variantDeclarationOf].
+     */
+    fun owningKey(scalar: YAMLScalar): YAMLKeyValue? {
+        val key = rawOwningKey(scalar) ?: return null
+        if (key.keyText != VARIANT_VALUES_KEY && key.keyText != VARIANT_SEQUENCES_KEY) return key
+        val field = PsiTreeUtil.getParentOfType(key, YAMLKeyValue::class.java, true) ?: return key
+        return field.takeIf { isVariants(it) && !isPrototypeIdDeclaration(it) } ?: key
+    }
+
+    private fun rawOwningKey(scalar: YAMLScalar): YAMLKeyValue? =
         when (val parent = scalar.parent) {
             is YAMLKeyValue -> parent.takeIf { it.value === scalar }
             is YAMLSequenceItem -> PsiTreeUtil.getParentOfType(parent, YAMLKeyValue::class.java, true)
@@ -250,5 +270,67 @@ object RobustYamlContext {
         val entityMapping =
             PsiTreeUtil.getParentOfType(enclosing, YAMLMapping::class.java, true) ?: return false
         return entityMapping.getKeyValueByKey("type")?.valueText == "entity"
+    }
+
+    /**
+     * The key-values of [mapping] that repeat a key written above them in the same mapping. The first
+     * occurrence is not among them: the engine accepts it and throws on the second —
+     * `DataNodeParser.ParseMapping` hands every pair to `MappingDataNode.Add`, which is a plain
+     * `Dictionary.Add`, so the repeat is an `ArgumentException` and the whole file fails to load.
+     */
+    fun duplicateKeys(mapping: YAMLMapping): List<YAMLKeyValue> {
+        val seen = HashSet<String>()
+        return mapping.keyValues.filter { !seen.add(it.keyText) }
+    }
+
+    /**
+     * Prototype variants: `id: !type:CreateVariants` with `values: [A, B, C]` declares one prototype
+     * per id of the list (`PrototypeManager.ExtractMapping` clones the mapping once for each), and any
+     * value tagged the same way inside it is replaced by its entry for that variant. The ids are read
+     * from `values` — the doc comment of `CreateVariants` says `variants:`, but the code reads
+     * `VariantValuesFieldAttribute.Name`.
+     */
+    const val VARIANTS_TYPE = "CreateVariants"
+    private const val VARIANT_VALUES_KEY = "values"
+    private const val VARIANT_SEQUENCES_KEY = "sequences"
+
+    /** Whether [element] carries `!type:CreateVariants` — a key-value or a sequence item. */
+    fun isVariants(element: PsiElement): Boolean = taggedType(element) == VARIANTS_TYPE
+
+    /**
+     * The `id:` key-value that declares [scalar] as one of its variants, or null when [scalar] is not
+     * an item of `values` under `id: !type:CreateVariants` of a declaration.
+     */
+    fun variantDeclarationOf(scalar: YAMLScalar): YAMLKeyValue? {
+        val values = rawOwningKey(scalar)?.takeIf { it.keyText == VARIANT_VALUES_KEY } ?: return null
+        return variantOwner(values)
+    }
+
+    /** The variants `id:` a `values:` key-value belongs to, or null. */
+    fun variantOwner(values: YAMLKeyValue): YAMLKeyValue? {
+        if (values.keyText != VARIANT_VALUES_KEY) return null
+        val id = PsiTreeUtil.getParentOfType(values, YAMLKeyValue::class.java, true) ?: return null
+        return id.takeIf { isPrototypeIdDeclaration(it) && isVariants(it) }
+    }
+
+    /**
+     * Whether [element] declares the prototype id [id]: an `id:` whose value is that text, the item
+     * of `values` that names it, or a variants `id:` that lists it. The three shapes answer one
+     * question for every place that recognises a declaration by what it declares.
+     */
+    fun declaresId(element: PsiElement, id: String): Boolean =
+        when (element) {
+            is YAMLKeyValue -> isPrototypeIdDeclaration(element) &&
+                (resolvedText(element.value) == id || variantItem(element, id) != null)
+            is YAMLScalar -> element.textValue == id && variantDeclarationOf(element) != null
+            else -> false
+        }
+
+    /** The item of `values` under a variants `id:` that names [id], or null. */
+    fun variantItem(declaration: YAMLKeyValue, id: String): YAMLScalar? {
+        if (!isVariants(declaration)) return null
+        val values = (declaration.value as? YAMLMapping)?.getKeyValueByKey(VARIANT_VALUES_KEY)?.value as? YAMLSequence
+            ?: return null
+        return values.items.mapNotNull { it.value as? YAMLScalar }.firstOrNull { it.textValue == id }
     }
 }

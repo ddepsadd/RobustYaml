@@ -49,10 +49,7 @@ class PrototypeIdCodeReference(
      * kinds — `Syndicate` is an antag, a department and more — and comparing against the first of
      * them would drop the usages of every other declaration.
      */
-    override fun isReferenceTo(element: PsiElement): Boolean =
-        element is YAMLKeyValue &&
-            RobustYamlContext.isPrototypeIdDeclaration(element) &&
-            element.valueText == id
+    override fun isReferenceTo(element: PsiElement): Boolean = RobustYamlContext.declaresId(element, id)
 
     override fun handleElementRename(newElementName: String): PsiElement {
         val file = element

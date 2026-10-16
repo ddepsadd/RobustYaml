@@ -26,7 +26,7 @@ object RobustSpritePreview {
             return rsi?.findChild("${scalar.textValue}.png")
         }
 
-        if (!RobustYamlContext.isResourcePathValue(scalar)) return null
+        if (!RobustResources.isPathValue(scalar)) return null
         val target = RobustResources.resolve(project, scalar.textValue) ?: return null
         if (!target.isDirectory) return target.takeIf { it.extension.equals(PNG, ignoreCase = true) }
 
@@ -52,7 +52,7 @@ object RobustSpritePreview {
      */
     fun gutterFrame(scalar: YAMLScalar): VirtualFile? {
         if (RobustYamlContext.enclosingSpritePath(scalar) != null) return findImage(scalar)
-        if (!RobustYamlContext.isResourcePathValue(scalar)) return null
+        if (!RobustResources.isPathValue(scalar)) return null
         if (stateNear(scalar) != null) return null
 
         val target = RobustResources.resolve(scalar.project, scalar.textValue) ?: return null
@@ -62,7 +62,7 @@ object RobustSpritePreview {
 
     fun findRsi(scalar: YAMLScalar): VirtualFile? {
         if (RobustYamlContext.enclosingSpritePath(scalar) != null) return null
-        if (!RobustYamlContext.isResourcePathValue(scalar)) return null
+        if (!RobustResources.isPathValue(scalar)) return null
         if (stateNear(scalar) != null) return null
 
         val target = RobustResources.resolve(scalar.project, scalar.textValue) ?: return null

@@ -1,5 +1,6 @@
 package com.jetbrains.rider.plugins.robustyaml.lookup
 
+import com.jetbrains.rider.plugins.robustyaml.RobustYamlContext
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileManager
@@ -131,8 +132,10 @@ object RobustPrototypeIndex {
         val psiManager = PsiManager.getInstance(project)
         for (site in sites(project, id).filter { kind == null || it.kind == kind }) {
             val element = psiManager.findFile(site.file)?.findElementAt(site.offset)
-            PsiTreeUtil.getParentOfType(element, YAMLKeyValue::class.java, false)
-                ?.let { declarations += it }
+            // An id listed by `values:` of a variants `id:` answers with that `id:` — the key-value a
+            // walk of the declaration needs, whose mapping is the prototype — and not with `values:`.
+            val keyValue = PsiTreeUtil.getParentOfType(element, YAMLKeyValue::class.java, false)
+            (keyValue?.let { RobustYamlContext.variantOwner(it) } ?: keyValue)?.let { declarations += it }
         }
         return declarations
     }

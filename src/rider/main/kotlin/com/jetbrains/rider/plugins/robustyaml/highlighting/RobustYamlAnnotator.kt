@@ -19,6 +19,10 @@ import com.jetbrains.rider.plugins.robustyaml.quickfix.ChangeFieldNameFix
 import com.jetbrains.rider.plugins.robustyaml.quickfix.ChangeLocalizationIdFix
 import com.jetbrains.rider.plugins.robustyaml.quickfix.ChangePrototypeIdFix
 import com.jetbrains.rider.plugins.robustyaml.quickfix.ChangeTypeTagFix
+import com.jetbrains.rider.plugins.robustyaml.quickfix.ChangeEnumReferenceFix
+import com.jetbrains.rider.plugins.robustyaml.lookup.RobustEnums
+import com.intellij.openapi.util.TextRange
+import com.intellij.psi.ElementManipulators
 import org.jetbrains.yaml.psi.YAMLKeyValue
 import org.jetbrains.yaml.psi.YAMLMapping
 import org.jetbrains.yaml.psi.YAMLScalar
@@ -29,6 +33,7 @@ class RobustYamlAnnotator : Annotator {
         when (element) {
             is YAMLKeyValue -> {
                 annotateTypeKey(element, holder)
+                reportEnumReferenceKey(element, holder)
                 reportUnknownTag(element, holder)
                 if (!inspectionsRun(element)) {
                     reportMissingRequired(element, holder)
@@ -43,12 +48,60 @@ class RobustYamlAnnotator : Annotator {
             }
             is YAMLScalar -> {
                 annotateScalar(element, holder)
+                reportEnumReferenceValue(element, holder)
                 if (!inspectionsRun(element)) reportUnknownPrototypeId(element, holder)
             }
             is YAMLSequenceItem -> reportUnknownTag(element, holder)
             // Read off the whole mapping at once: the rule is about neighbours, and asking it per
             // key would walk the same crowd of ids over and over.
-            is YAMLMapping -> reportSiblingLocalizationIds(element, holder)
+            is YAMLMapping -> {
+                reportSiblingLocalizationIds(element, holder)
+                if (!inspectionsRun(element)) reportDuplicateKeys(element, holder)
+            }
+        }
+    }
+
+    /**
+     * `enum.Type.Member` is checked outside the `inspectionsRun` guard: no inspection carries this
+     * rule, so there is nothing to duplicate, and the rule reads nothing but the text and the index.
+     */
+    private fun reportEnumReferenceKey(keyValue: YAMLKeyValue, holder: AnnotationHolder) {
+        val key = keyValue.key ?: return
+        val text = keyValue.keyText
+        // The key may be quoted; the reference is the text inside the quotes.
+        val start = key.textRange.startOffset + key.text.indexOf(text).coerceAtLeast(0)
+        reportEnumReference(keyValue, text, start, holder)
+    }
+
+    private fun reportEnumReferenceValue(scalar: YAMLScalar, holder: AnnotationHolder) {
+        val text = scalar.textValue
+        val start = scalar.textRange.startOffset + ElementManipulators.getValueTextRange(scalar).startOffset
+        reportEnumReference(scalar, text, start, holder)
+    }
+
+    private fun reportEnumReference(carrier: PsiElement, text: String, start: Int, holder: AnnotationHolder) {
+        if (!text.startsWith(RobustEnums.PREFIX)) return
+        val problem = RobustValidation.enumReference(carrier.project, text) ?: return
+        var builder = holder.newAnnotation(HighlightSeverity.ERROR, problem.message)
+            .range(TextRange(start + problem.start, start + problem.end))
+        for ((rank, replacement) in problem.replacements.withIndex()) {
+            builder = builder.withFix(ChangeEnumReferenceFix(carrier, replacement, rank))
+        }
+        builder.create()
+    }
+
+    /**
+     * The stock `YAMLDuplicatedKeysInspection` says the same, but an inspection never runs on the
+     * prototypes — they are a synthetic library outside the content — so the annotator does it there,
+     * and only there, to avoid two errors on one key where the inspection does run.
+     */
+    private fun reportDuplicateKeys(mapping: YAMLMapping, holder: AnnotationHolder) {
+        for (repeat in RobustYamlContext.duplicateKeys(mapping)) {
+            val key = repeat.key ?: continue
+            holder.newAnnotation(
+                HighlightSeverity.ERROR,
+                "Duplicate key '${repeat.keyText}': the engine refuses the whole file",
+            ).range(key).create()
         }
     }
 
@@ -233,7 +286,7 @@ class RobustYamlAnnotator : Annotator {
     }
 
     private fun annotateResourcePath(scalar: YAMLScalar, holder: AnnotationHolder) {
-        if (RobustYamlContext.isResourcePathValue(scalar)) {
+        if (RobustResources.isPathValue(scalar)) {
             paint(holder, scalar, RobustYamlColors.RESOURCE_PATH)
             reportMissingResource(scalar, holder)
             return

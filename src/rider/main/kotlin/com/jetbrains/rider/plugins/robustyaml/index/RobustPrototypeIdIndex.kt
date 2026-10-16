@@ -12,7 +12,7 @@ import com.intellij.util.io.KeyDescriptor
 class RobustPrototypeIdIndex : FileBasedIndexExtension<String, String>() {
     override fun getName(): ID<String, String> = NAME
 
-    override fun getVersion(): Int = 4
+    override fun getVersion(): Int = 5
 
     override fun dependsOnFileContent(): Boolean = true
 
@@ -71,6 +71,17 @@ class RobustPrototypeIdIndex : FileBasedIndexExtension<String, String>() {
                 }
                 val declared = match.groups[2] ?: continue
 
+                // `id: !type:CreateVariants` declares no id of that name — it declares one prototype
+                // per entry of the `values:` below it, and the offset of each goes to its entry: that
+                // is where a jump lands and what a rename rewrites. 68 declarations of ss14-wega, all
+                // written as a flow list on the next line; the block form is read as well.
+                if (declared.value == VARIANTS_TAG) {
+                    for ((id, offset) in variantIds(text, match.range.last + 1)) {
+                        entries.getOrPut(id) { mutableListOf() } += "$kind$KIND_SEPARATOR$offset"
+                    }
+                    continue
+                }
+
                 // `id: *BackgammonBoard` declares the id its anchor carries: by the time the
                 // prototype is read the alias no longer exists. The offset stays on the alias, since
                 // that is the line declaring the prototype and the one a jump should land on.
@@ -83,6 +94,30 @@ class RobustPrototypeIdIndex : FileBasedIndexExtension<String, String>() {
                 entries.getOrPut(id) { mutableListOf() } += "$kind$KIND_SEPARATOR${declared.range.first}"
             }
             return entries.mapValues { (_, list) -> list.joinToString(ENTRY_SEPARATOR.toString()) }
+        }
+
+        private const val VARIANTS_TAG = "!type:CreateVariants"
+
+        private val FLOW_VALUES = Regex("""\r?\n[ \t]+values[ \t]*:[ \t]*\[([^\]\r\n]*)\]""")
+        private val BLOCK_VALUES =
+            Regex("""\r?\n[ \t]+values[ \t]*:[ \t]*(?:#[^\r\n]*)?((?:\r?\n[ \t]+-[ \t]+[^\r\n]+)+)""")
+        private val FLOW_ITEM = Regex("""[A-Za-z0-9_][\w.\-]*""")
+        private val BLOCK_ITEM = Regex("""-[ \t]+"?([A-Za-z0-9_][\w.\-]*)""")
+
+        /** The ids a variants `id:` ending at [from] lists, each with the offset of its entry. */
+        @JvmStatic
+        fun variantIds(text: CharSequence, from: Int): List<Pair<String, Int>> {
+            FLOW_VALUES.matchAt(text, from)?.groups?.get(1)?.let { list ->
+                return FLOW_ITEM.findAll(text.subSequence(list.range.first, list.range.last + 1))
+                    .map { it.value to list.range.first + it.range.first }
+                    .toList()
+            }
+            BLOCK_VALUES.matchAt(text, from)?.groups?.get(1)?.let { list ->
+                return BLOCK_ITEM.findAll(text.subSequence(list.range.first, list.range.last + 1))
+                    .map { it.groupValues[1] to list.range.first + it.groups[1]!!.range.first }
+                    .toList()
+            }
+            return emptyList()
         }
 
         fun parseEntries(value: String): List<Pair<String, Int>> =

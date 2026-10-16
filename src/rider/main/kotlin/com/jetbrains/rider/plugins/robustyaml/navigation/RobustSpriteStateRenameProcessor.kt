@@ -15,10 +15,13 @@ import com.intellij.refactoring.listeners.RefactoringElementListener
 import com.intellij.refactoring.rename.RenamePsiElementProcessor
 import com.intellij.refactoring.rename.UnresolvableCollisionUsageInfo
 import com.intellij.usageView.UsageInfo
+import com.intellij.util.IncorrectOperationException
+import org.jetbrains.yaml.psi.YAMLKeyValue
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustSpriteStateUsages
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustSprites
 import com.jetbrains.rider.plugins.robustyaml.lookup.SpriteState
 import com.jetbrains.rider.plugins.robustyaml.lookup.SpriteStateCodeReference
+import com.jetbrains.rider.plugins.robustyaml.lookup.StateInPathReference
 import com.jetbrains.rider.plugins.robustyaml.reference.SpriteStateReference
 
 private val logger = logger<RobustSpriteStateRenameProcessor>()
@@ -78,11 +81,12 @@ class RobustSpriteStateRenameProcessor : RenamePsiElementProcessor() {
             result += collision(element, element, "State '$renamed' is already declared in ${state.rsi.name}")
         }
         for (scalar in RobustSpriteStateUsages.usages(element.project, state).unattributed) {
+            val key = (scalar.parent as? YAMLKeyValue)?.keyText ?: "state"
             result += collision(
                 scalar,
                 element,
-                "'state: ${state.name}' in ${scalar.containingFile.name} has no sprite this rename " +
-                    "can attribute it to, and is left as it is",
+                "'$key: ${state.name}' in ${scalar.containingFile.name} cannot be attributed to this " +
+                    "sprite, and is left as it is",
             )
         }
     }
@@ -98,6 +102,16 @@ class RobustSpriteStateRenameProcessor : RenamePsiElementProcessor() {
         val renamed = stateName(newName)
         val project = file.project
 
+        // Refused before anything is written. The conflict dialog offers Continue on a name the
+        // `.rsi` already declares, and past it every value and `meta.json` would be rewritten and the
+        // file rename last of all would fail on the existing frame — a half-applied rename, with the
+        // old state gone from `meta.json` and two entries of the new one.
+        if (renamed != state.name &&
+            (renamed in RobustSprites.states(state.rsi) || state.rsi.findChild("$renamed.$PNG") != null)
+        ) {
+            throw IncorrectOperationException("State '$renamed' is already declared in ${state.rsi.name}")
+        }
+
         // Undo spans every file the rename touches, as for the other two renames of the plugin.
         val commands = CommandProcessor.getInstance()
         commands.markCurrentCommandAsGlobal(project)
@@ -106,7 +120,11 @@ class RobustSpriteStateRenameProcessor : RenamePsiElementProcessor() {
         var rewritten = 0
         for (usage in usages) {
             val reference = usage.reference ?: continue
-            if (reference !is SpriteStateReference && reference !is SpriteStateCodeReference) continue
+            if (reference !is SpriteStateReference && reference !is SpriteStateCodeReference &&
+                reference !is StateInPathReference
+            ) {
+                continue
+            }
             reference.element.containingFile?.virtualFile?.let { touched += it }
             reference.handleElementRename(renamed)
             rewritten++

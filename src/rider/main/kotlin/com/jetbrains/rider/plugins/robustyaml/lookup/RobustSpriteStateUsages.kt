@@ -7,6 +7,7 @@ import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.psi.ElementManipulators
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
@@ -115,10 +116,35 @@ object RobustSpriteStateUsages {
         references: MutableList<PsiReference>,
         unattributed: MutableList<YAMLScalar>,
     ) {
+        val frame = state.rsi.findChild("${state.name}.$PNG")
         for (keyValue in PsiTreeUtil.findChildrenOfType(file, YAMLKeyValue::class.java)) {
-            if (keyValue.keyText != STATE_KEY) continue
             val scalar = keyValue.value as? YAMLScalar ?: continue
-            if (scalar.textValue != state.name) continue
+            val text = scalar.textValue
+
+            // A path straight to the frame — `/Textures/Decals/dirty.rsi/damaged.png`, 7 of them in
+            // the prototypes. Only its last segment is the state, and only that segment is rewritten.
+            if (frame != null && RobustYamlValueIndex.stateInPath(text) == state.name &&
+                RobustResources.resolve(project, text) == frame
+            ) {
+                val at = text.lastIndexOf("${state.name}.$PNG")
+                val content = ElementManipulators.getValueTextRange(scalar)
+                references += StateInPathReference(
+                    scalar,
+                    TextRange.from(content.startOffset + at, state.name.length),
+                    state,
+                )
+                continue
+            }
+
+            if (text != state.name) continue
+            // `stateDoorOpen: generic_open`, `magState:`, `dirtState:`: the name of a state under a
+            // key that is not `state`. Which sprite it belongs to is the business of the visualizer
+            // that reads it, so the rename can neither attribute nor rewrite it — but it must not pass
+            // it by unseen either.
+            if (keyValue.keyText != STATE_KEY) {
+                if (STATE_LIKE.matches(keyValue.keyText)) unattributed += scalar
+                continue
+            }
 
             val path = RobustSprites.pathFor(keyValue) ?: RobustYamlContext.enclosingSpritePath(scalar)
             if (path == null) {
@@ -137,7 +163,16 @@ object RobustSpriteStateUsages {
         state: SpriteState,
         references: MutableList<PsiReference>,
     ) {
+        val frame = state.rsi.findChild("${state.name}.$PNG")
         for (link in RobustCodeLinks.links(file.viewProvider.contents)) {
+            if (link.kind == CodeLinkKind.PATH && frame != null &&
+                RobustYamlValueIndex.stateInPath(link.value) == state.name &&
+                RobustResources.resolve(project, link.value) == frame
+            ) {
+                val at = link.value.lastIndexOf("${state.name}.$PNG")
+                references += SpriteStateCodeReference(file, TextRange.from(link.start + at, state.name.length), state)
+                continue
+            }
             if (link.kind != CodeLinkKind.SPRITE_STATE || link.value != state.name) continue
             val path = link.spritePath ?: continue
             if (RobustResources.resolve(project, path) != state.rsi) continue
@@ -146,6 +181,22 @@ object RobustSpriteStateUsages {
     }
 
     private const val STATES = "\"states\""
+
+    /** A key that names a state without being `state` itself: `stateDoorOpen`, `magState`, `dirtState`. */
+    private val STATE_LIKE = Regex("""[A-Za-z]*[sS]tate[A-Za-z]*""")
+}
+
+/**
+ * The state as the last segment of a path to its frame, in YAML. The range covers the name alone, so
+ * the rewrite through the manipulator leaves the directory and the extension as they are.
+ */
+class StateInPathReference(
+    scalar: YAMLScalar,
+    range: TextRange,
+    private val target: SpriteState,
+) : PsiReferenceBase<YAMLScalar>(scalar, range, true) {
+    override fun resolve(): PsiElement? =
+        target.rsi.findChild("${target.name}.png")?.let { PsiManager.getInstance(element.project).findFile(it) }
 }
 
 /**

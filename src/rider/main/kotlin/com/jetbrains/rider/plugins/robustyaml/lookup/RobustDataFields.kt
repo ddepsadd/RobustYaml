@@ -165,6 +165,14 @@ object RobustDataFields {
             CachedValueProvider.Result.create(named, VirtualFileManager.VFS_STRUCTURE_MODIFICATIONS)
         }
 
+    /** Names that every datafield declaring them writes as a path, and nothing declares otherwise. */
+    fun pathKeys(project: Project): Set<String> =
+        CachedValuesManager.getManager(project).getCachedValue(project) {
+            val named = keysWithPrefix(project, RobustDataFieldIndex.PATH_FIELD_KEY)
+            named -= keysWithPrefix(project, RobustDataFieldIndex.NOT_PATH_FIELD_KEY)
+            CachedValueProvider.Result.create<Set<String>>(named, VirtualFileManager.VFS_STRUCTURE_MODIFICATIONS)
+        }
+
     private fun keysWithPrefix(project: Project, prefix: String): MutableSet<String> {
         val names = mutableSetOf<String>()
         FileBasedIndex.getInstance().processAllKeys(

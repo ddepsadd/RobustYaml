@@ -8,6 +8,7 @@ import com.intellij.usageView.UsageViewShortNameLocation
 import com.intellij.usageView.UsageViewTypeLocation
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustLocalization
 import org.jetbrains.yaml.psi.YAMLKeyValue
+import org.jetbrains.yaml.psi.YAMLScalar
 
 /**
  * How a prototype id is named in refactoring and search UI. The platform asks the element for its
@@ -25,7 +26,8 @@ class RobustElementDescription : ElementDescriptionProvider {
             }
         }
 
-        val keyValue = element as? YAMLKeyValue ?: return null
+        // A variant is declared by its item of `values`, which is a scalar rather than a key-value.
+        val keyValue = element.takeIf { it is YAMLKeyValue || it is YAMLScalar } ?: return null
 
         // Not just declarations: with the caret on `tooltip: door-remote-open-close-text` the search
         // is for the message, yet the window was titled "tooltip in All Places" — the key is what a

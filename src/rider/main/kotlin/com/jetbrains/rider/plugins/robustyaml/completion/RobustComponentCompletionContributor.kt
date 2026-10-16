@@ -29,6 +29,9 @@ import com.jetbrains.rider.plugins.robustyaml.backend.RobustBackend
 import com.jetbrains.rider.plugins.robustyaml.inspection.RobustValidation
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustComponentIndex
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustDataFields
+import com.jetbrains.rider.plugins.robustyaml.lookup.RobustEnums
+import com.jetbrains.rider.plugins.robustyaml.project.RobustPrototypeRootsProvider
+import com.intellij.openapi.vfs.VfsUtilCore
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustLocalization
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustPrototypeIndex
 import org.jetbrains.yaml.psi.YAMLKeyValue
@@ -101,6 +104,10 @@ private fun atMappingKey(parameters: CompletionParameters, position: PsiElement)
 
 class RobustComponentCompletionContributor : CompletionContributor() {
     init {
+        // First, because it answers by the text alone and stops everyone after it: inside
+        // `enum.Type.Member` the keys of the mapping and the values of the field mean nothing.
+        extend(CompletionType.BASIC, PlatformPatterns.psiElement(), EnumReferenceProvider)
+        extend(CompletionType.BASIC, PlatformPatterns.psiElement(), DeclarationStartProvider)
         extend(CompletionType.BASIC, PlatformPatterns.psiElement(), TypeTagProvider)
         extend(CompletionType.BASIC, PlatformPatterns.psiElement(), ComponentNameProvider)
         extend(CompletionType.BASIC, PlatformPatterns.psiElement(), PrototypeKindProvider)
@@ -226,19 +233,6 @@ private object DataFieldProvider : CompletionProvider<CompletionParameters>() {
         return RobustBackend.getInstance(project).cachedFields(root, path)?.map { it.name } ?: emptyList()
     }
 
-    private fun takenAt(
-        declaration: RobustYamlContext.DeclarationContext,
-        position: PsiElement,
-        path: List<String>,
-    ): Set<String> {
-        var mapping = PsiTreeUtil.getParentOfType(position, YAMLMapping::class.java, false)
-        while (mapping != null && RobustYamlContext.pathAt(declaration, mapping) != path) {
-            mapping = PsiTreeUtil.getParentOfType(mapping, YAMLMapping::class.java, true)
-        }
-        val target = mapping ?: declaration.mapping.takeIf { path.isEmpty() } ?: return emptySet()
-        return target.keyValues.mapNotNull { it.keyText }.toSet()
-    }
-
     private fun hasSuggestions(
         declaration: RobustYamlContext.DeclarationContext,
         origin: RobustYamlContext.Origin,
@@ -272,6 +266,21 @@ private object DataFieldProvider : CompletionProvider<CompletionParameters>() {
 }
 
 /**
+ * What stands where a value begins while the tag is still being opened: nothing at all, or a
+ * prefix of `!type:` such as `!` or `!ty`. Anything else is a value being written, not a tag.
+ *
+ * A value begins after the colon of a key **or** after the dash of a sequence item. Only the
+ * first was looked for, so `- !t` under `effects:` — where most tags of the content are written,
+ * as items of `EntityEffect[]` — had no colon on its line and was never offered anything.
+ */
+internal fun tagOpening(typed: CharSequence): String? {
+    val after = TAG_VALUE_START.find(typed)?.groupValues?.get(1) ?: return null
+    return after.takeIf { "!type:".startsWith(it) }
+}
+
+private val TAG_VALUE_START = Regex("""(?::|^[ \t]*-)[ \t]*(\S*)$""")
+
+/**
  * Names a `!type:` tag may carry. The tag is a single token rather than a value with a reference,
  * so the position is recognised by the text left of the caret; the carrier of the tag — the key or
  * the sequence item — is what tells the backend which field to look at.
@@ -290,7 +299,7 @@ private object TypeTagProvider : CompletionProvider<CompletionParameters>() {
         val started = tagStart >= 0
         if (started && typed.subSequence(tagStart + TYPE_TAG.length, typed.length).any { it.isWhitespace() }) return
 
-        val opening = if (started) "" else openingTag(typed) ?: return
+        val opening = if (started) "" else tagOpening(typed) ?: return
 
         val position = parameters.position
         val carrier = generateSequence(position as PsiElement) { it.parent }
@@ -301,7 +310,15 @@ private object TypeTagProvider : CompletionProvider<CompletionParameters>() {
         // does: inheritors are a solution-wide search, too expensive to run on every empty value.
         if (!started && RobustValidation.fieldOf(carrier)?.polymorphic != true) return
 
-        val names = RobustValidation.tagTypes(carrier) ?: return
+        // Null is "asked, not answered yet": the inheritors are a search on the backend, and the first
+        // request only starts it. Returning quietly left the list empty for good — the lookup is not
+        // recomputed when the answer lands — so the next keystroke is made to ask again instead.
+        val names = RobustValidation.tagTypes(carrier)
+        if (names == null) {
+            logger.debug { "Tag types for '${carrier.text.lineSequence().first()}': not answered yet" }
+            result.restartCompletionOnAnyPrefixChange()
+            return
+        }
         logger.debug { "Tag types for '${carrier.text.lineSequence().first()}': ${names.size}" }
         if (names.isEmpty()) return
 
@@ -315,17 +332,6 @@ private object TypeTagProvider : CompletionProvider<CompletionParameters>() {
         prefixed.stopHere()
     }
 
-    /**
-     * What stands after the colon while the tag is still being opened: nothing at all, or a prefix
-     * of `!type:` such as `!` or `!ty`. Anything else is a value being written, not a tag.
-     */
-    private fun openingTag(typed: CharSequence): String? {
-        val colon = typed.lastIndexOf(':')
-        if (colon < 0) return null
-
-        val after = typed.subSequence(colon + 1, typed.length).trim().toString()
-        return after.takeIf { TYPE_TAG.startsWith(it) }
-    }
 
     private const val TYPE_TAG = "!type:"
     private const val TAG_TYPE = "type"
@@ -394,6 +400,45 @@ private object LocalizationIdProvider : CompletionProvider<CompletionParameters>
     private const val LOC_ID_TYPE = "LocId"
 }
 
+/**
+ * Keys already written in the mapping the position stands in — the nearest one whose path is the path of
+ * the position, because on an empty line the PSI gives no mapping of its own yet.
+ */
+internal fun takenAt(
+    declaration: RobustYamlContext.DeclarationContext,
+    position: PsiElement,
+    path: List<String>,
+): Set<String> {
+    var mapping = PsiTreeUtil.getParentOfType(position, YAMLMapping::class.java, false)
+    while (mapping != null && RobustYamlContext.pathAt(declaration, mapping) != path) {
+        mapping = PsiTreeUtil.getParentOfType(mapping, YAMLMapping::class.java, true)
+    }
+    val target = mapping ?: declaration.mapping.takeIf { path.isEmpty() } ?: return emptySet()
+    return target.keyValues.mapNotNull { it.keyText }.toSet()
+}
+
+private fun takenKeys(position: PsiElement): Set<String> {
+    val declaration = RobustYamlContext.declarationAround(position) ?: return emptySet()
+    val origin = RobustYamlContext.originAt(declaration, position) ?: return emptySet()
+    return takenAt(declaration, position, origin.path)
+}
+
+/**
+ * How an id chosen as a key of a dictionary is closed: a key is only a key with its colon. Whether
+ * a space follows is the question [completeFreeKeys] answers for keys the author invents — by whether
+ * the value has fields of its own. `Chemicals` under `satiations:` opens a block of `Satiation`
+ * (`prototype:` below it), a material under `materials:` takes a number on the same line.
+ */
+private fun dictionaryKeyHandler(position: PsiElement): KeyInsertHandler {
+    val project = position.project
+    val declaration = RobustYamlContext.declarationAround(position)
+    val origin = declaration?.let { RobustYamlContext.originAt(it, position) }
+    val root = origin?.root ?: declaration?.let { RobustDataFields.rootClass(project, it) }
+    val nested = root != null && origin != null &&
+        RobustBackend.getInstance(project).cachedFields(root, origin.path)?.isNotEmpty() == true
+    return KeyInsertHandler.of(popup = false, inline = !nested)
+}
+
 private object PrototypeIdProvider : CompletionProvider<CompletionParameters>() {
     override fun addCompletions(
         parameters: CompletionParameters,
@@ -404,8 +449,9 @@ private object PrototypeIdProvider : CompletionProvider<CompletionParameters>() 
         val project = position.project
         val scalar = PsiTreeUtil.getParentOfType(position, YAMLScalar::class.java, false)
 
-        val kind = scalar?.let { RobustValidation.expectedKind(it) }
-            ?: RobustValidation.keyKindAt(position)
+        val valueKind = scalar?.let { RobustValidation.expectedKind(it) }
+        val keyKind = if (valueKind == null) RobustValidation.keyKindAt(position) else null
+        val kind = valueKind ?: keyKind
         val ids = when {
             kind != null -> RobustPrototypeIndex.idsOfKind(project, kind)
             scalar != null && RobustYamlContext.isPrototypeIdReference(scalar) ->
@@ -420,8 +466,15 @@ private object PrototypeIdProvider : CompletionProvider<CompletionParameters>() 
         // rows on screen. Building an icon for every element would walk a chain of parents and
         // read a PNG fourteen thousand times to show twelve.
         val renderer = if (kind == ENTITY_KIND) EntitySpriteRenderer(project, typeText) else null
+        // A key of a dictionary written twice is a duplicate the engine refuses the whole file on, so
+        // the ids already standing as keys here — `Hunger:` and `Thirst:` under `satiations:` — are
+        // not offered again.
+        val taken = if (keyKind != null) takenKeys(position) else emptySet()
+        val keyHandler = if (keyKind != null) dictionaryKeyHandler(position) else null
         for (id in ids) {
-            val element = LookupElementBuilder.create(id).withTypeText(typeText, true)
+            if (id in taken) continue
+            var element = LookupElementBuilder.create(id).withTypeText(typeText, true)
+            if (keyHandler != null) element = element.withInsertHandler(keyHandler)
             result.addElement(if (renderer == null) element else element.withRenderer(renderer))
         }
         if (kind != null && ids.isNotEmpty()) result.stopHere()
@@ -481,5 +534,107 @@ private object ComponentNameProvider : CompletionProvider<CompletionParameters>(
         for (name in RobustComponentIndex.componentNames(parameters.position.project)) {
             result.addElement(LookupElementBuilder.create(name).withTypeText("component", true))
         }
+    }
+}
+
+/**
+ * `enum.HumanoidVisualLayers.Hair` — a reference the engine resolves against every enum of the game
+ * rather than against the type of a field: 4384 of them in ss14-wega, as keys of `limits:` and of
+ * visualizer layers, inside `map: [...]` and under `key:`. No field type says which enum is meant —
+ * `MarkingsGroupPrototype.Limits` is a `Dictionary<Enum, MarkingsLimits>` — so the branch starts from
+ * the text: once `enum.` is written, the enum names come first and, past the next dot, its members.
+ *
+ * Read from the line left of the caret rather than from the PSI, because the same text stands in
+ * three different places of the tree — a key, a plain value, a quoted item of a flow sequence — and
+ * the prefix the platform computes stops at the dots.
+ */
+private object EnumReferenceProvider : CompletionProvider<CompletionParameters>() {
+    private val TYPED = Regex("""enum\.[\w.+]*$""")
+
+    override fun addCompletions(
+        parameters: CompletionParameters,
+        context: ProcessingContext,
+        result: CompletionResultSet,
+    ) {
+        val document = parameters.editor.document
+        val offset = parameters.offset
+        val lineStart = document.getLineStartOffset(document.getLineNumber(offset))
+        val typed = TYPED.find(document.charsSequence.subSequence(lineStart, offset))?.value ?: return
+        val reference = RobustEnums.parse(typed) ?: return
+        val project = parameters.position.project
+        val matcher = result.withPrefixMatcher(typed)
+
+        val member = reference.member
+        if (member == null) {
+            for (name in RobustEnums.names(project)) {
+                matcher.addElement(
+                    LookupElementBuilder.create("${RobustEnums.PREFIX}$name.")
+                        .withPresentableText(name)
+                        .withTypeText("enum", true)
+                        .withInsertHandler { insertion, _ ->
+                            AutoPopupController.getInstance(insertion.project).scheduleAutoPopup(insertion.editor)
+                        },
+                )
+            }
+        } else {
+            val written = typed.substring(0, typed.length - member.length)
+            val members = RobustEnums.members(project, reference.type)
+            logger.debug { "Enum reference '$typed': ${members.size} members of '${reference.type}'" }
+            for (name in members) {
+                matcher.addElement(
+                    LookupElementBuilder.create("$written$name")
+                        .withPresentableText(name)
+                        .withTypeText(RobustEnums.shortName(reference.type), true),
+                )
+            }
+        }
+        result.stopHere()
+    }
+}
+
+/**
+ * The first column of a prototype file, where the only thing that may be written is the start of a
+ * new declaration: `- type: `. Every declaration of the content is an item of the top-level sequence,
+ * so a bare key there — `type:` without the dash — is a mapping the loader rejects, and that is what
+ * the stock YAML contributor offered: it proposes the keys already seen in the document, and `type`
+ * is the most frequent of them. The branch offers the whole opening instead, opens the list of kinds
+ * right after it, and stops the others; the templates `ent`/`proto` are not touched, because their
+ * contributor runs before this one.
+ */
+private object DeclarationStartProvider : CompletionProvider<CompletionParameters>() {
+    private val FIRST_COLUMN = Regex("""[A-Za-z]*""")
+    private const val OPENING = "- type: "
+
+    override fun addCompletions(
+        parameters: CompletionParameters,
+        context: ProcessingContext,
+        result: CompletionResultSet,
+    ) {
+        val document = parameters.editor.document
+        val offset = parameters.offset
+        val lineStart = document.getLineStartOffset(document.getLineNumber(offset))
+        val typed = document.charsSequence.subSequence(lineStart, offset).toString()
+        if (!FIRST_COLUMN.matches(typed)) return
+        if (!inPrototypeRoots(parameters)) return
+
+        result.withPrefixMatcher(typed).addElement(
+            LookupElementBuilder.create("type")
+                .withPresentableText(OPENING.trimEnd())
+                .withTypeText("new prototype", true)
+                .withInsertHandler { insertion, _ ->
+                    insertion.document.replaceString(insertion.startOffset, insertion.tailOffset, OPENING)
+                    insertion.editor.caretModel.moveToOffset(insertion.startOffset + OPENING.length)
+                    insertion.commitDocument()
+                    AutoPopupController.getInstance(insertion.project).scheduleAutoPopup(insertion.editor)
+                },
+        )
+        result.stopHere()
+    }
+
+    /** Asked of the original file: the copy completion works on lies under no root at all. */
+    private fun inPrototypeRoots(parameters: CompletionParameters): Boolean {
+        val file = parameters.originalFile.virtualFile ?: return false
+        val roots = RobustPrototypeRootsProvider.findPrototypeRoots(parameters.originalFile.project)
+        return roots.any { VfsUtilCore.isAncestor(it, file, false) }
     }
 }

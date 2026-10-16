@@ -15,11 +15,13 @@ import com.intellij.psi.PsiReferenceContributor
 import com.intellij.psi.PsiReferenceProvider
 import com.intellij.psi.PsiReferenceRegistrar
 import com.intellij.psi.impl.source.resolve.reference.impl.providers.FileReferenceSet
+import com.intellij.psi.xml.XmlAttributeValue
 import com.intellij.util.ProcessingContext
 import com.jetbrains.rider.plugins.robustyaml.RobustYamlContext
 import com.jetbrains.rider.plugins.robustyaml.inspection.RobustValidation
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustComponentIndex
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustDataFields
+import com.jetbrains.rider.plugins.robustyaml.lookup.RobustGuidebook
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustLocalization
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustPrototypeIndex
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustResources
@@ -200,18 +202,43 @@ private object PrototypeIdReferenceProvider : PsiReferenceProvider() {
 class PrototypeIdReference(element: PsiElement) :
     PsiReferenceBase<PsiElement>(element, ElementManipulators.getValueTextRange(element), true) {
 
-    override fun resolve(): PsiElement? =
-        RobustPrototypeIndex.findDeclarations(element.project, value).firstOrNull()
+    /**
+     * A variant resolves to its item of `values`: the declaration found by the index is the `id:`
+     * that lists all of them, and landing there would leave the caret a list away from the name.
+     */
+    override fun resolve(): PsiElement? {
+        val project = element.project
+        // One id may name prototypes of several kinds — `GasVentPump` is an entity and the
+        // `construction` that builds it — and the first declaration the index hands out is a guess.
+        // The kind the value stands for picks among them; without it the first one still answers.
+        val declaration = expectedKind()?.let { RobustPrototypeIndex.findDeclarations(project, value, it).firstOrNull() }
+            ?: RobustPrototypeIndex.findDeclarations(project, value).firstOrNull()
+            ?: return null
+        return RobustYamlContext.variantItem(declaration, value) ?: declaration
+    }
+
+    /**
+     * The kind this value names: the declaration's own for its `parent:` (inheritance never crosses
+     * kinds), the attribute's for a guidebook embed, and the type of the field otherwise — the last
+     * one only when the backend has already answered, since resolving must not wait for it.
+     */
+    private fun expectedKind(): String? {
+        (element as? XmlAttributeValue)?.let { return RobustGuidebook.kindOf(it) }
+        val scalar = element as? YAMLScalar ?: return null
+        val key = RobustYamlContext.owningKey(scalar)
+        val declaration = RobustYamlContext.declarationAround(scalar)?.takeIf { !it.isComponent }
+        if (key != null && key.keyText == PARENT_KEY && declaration != null && key.parentMapping === declaration.mapping) {
+            return declaration.name
+        }
+        return RobustValidation.expectedKind(scalar)
+    }
 
     /**
      * One id may be declared by several kinds — `Syndicate` is an antag, a department and more —
      * and [resolve] answers with the first of them. Comparing against that one would drop the
      * usages of every other declaration, so the target is recognised by what it declares.
      */
-    override fun isReferenceTo(element: PsiElement): Boolean =
-        element is YAMLKeyValue &&
-            RobustYamlContext.isPrototypeIdDeclaration(element) &&
-            element.valueText == value
+    override fun isReferenceTo(element: PsiElement): Boolean = RobustYamlContext.declaresId(element, value)
 }
 
 private object PrototypeKindReferenceProvider : PsiReferenceProvider() {
@@ -280,7 +307,7 @@ private object ResourcePathReferenceProvider : PsiReferenceProvider() {
         context: ProcessingContext,
     ): Array<PsiReference> {
         val scalar = element as? YAMLScalar ?: return PsiReference.EMPTY_ARRAY
-        if (!RobustYamlContext.isResourcePathValue(scalar)) return PsiReference.EMPTY_ARRAY
+        if (!RobustResources.isPathValue(scalar)) return PsiReference.EMPTY_ARRAY
 
         val text = scalar.textValue
         if (text.contains('\\') || text.any { it.isWhitespace() }) return PsiReference.EMPTY_ARRAY
@@ -346,3 +373,5 @@ class ComponentReference(scalar: YAMLScalar) :
         }
     }
 }
+
+private const val PARENT_KEY = "parent"

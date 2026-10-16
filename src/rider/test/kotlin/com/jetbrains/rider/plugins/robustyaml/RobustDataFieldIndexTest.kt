@@ -192,4 +192,30 @@ class RobustDataFieldIndexTest {
 
         assertEquals(mapOf("spawns" to "EntityPrototype"), valueFields(text))
     }
+
+    @Test
+    fun `path fields are told from everything else by their type`() {
+        val keys = RobustDataFieldIndex.index(
+            """
+            [RegisterComponent]
+            public sealed partial class MapLoaderComponent : Component
+            {
+                [DataField] public ResPath MapPath;
+                [DataField] public ResPath? GridPath;
+                [DataField] public List<ResPath> Extra = new();
+                [DataField] public SoundSpecifier UseSound = default!;
+                [DataField] public float Delay;
+                [DataField(customTypeSerializer: typeof(ResPathSerializer))] public ResPath ShuttlePath = new("/Maps/a.yml");
+                [DataField(customTypeSerializer: typeof(TimeOffsetSerializer))] public ResPath Raw = default;
+            }
+            """.trimIndent(),
+        ).keys
+
+        for (name in listOf("mapPath", "gridPath", "extra", "useSound", "shuttlePath")) {
+            org.junit.Assert.assertTrue(name, RobustDataFieldIndex.PATH_FIELD_KEY + name in keys)
+        }
+        for (name in listOf("delay", "raw")) {
+            org.junit.Assert.assertTrue(name, RobustDataFieldIndex.NOT_PATH_FIELD_KEY + name in keys)
+        }
+    }
 }

@@ -4,10 +4,12 @@ import com.intellij.openapi.command.CommandProcessor
 import com.intellij.openapi.diagnostic.debug
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.editor.Editor
+import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.ElementManipulators
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiReference
+import com.intellij.psi.impl.source.PostprocessReformattingAspect
 import com.intellij.psi.search.SearchScope
 import com.intellij.refactoring.listeners.RefactoringElementListener
 import com.intellij.refactoring.rename.RenamePsiElementProcessor
@@ -48,6 +50,8 @@ class RobustRenameProcessor : RenamePsiElementProcessor() {
         // text either way. Renaming the item would rewrite the one line under the caret and leave
         // the declaration and every other reference behind.
         val id = when {
+            // An item of `values` is itself the declaration of one variant.
+            element is YAMLScalar && RobustYamlContext.variantDeclarationOf(element) != null -> return element
             element is YAMLScalar -> element.textValue
             element is YAMLKeyValue && !RobustYamlContext.isPrototypeIdDeclaration(element) ->
                 (element.value as? YAMLScalar)?.textValue
@@ -56,7 +60,10 @@ class RobustRenameProcessor : RenamePsiElementProcessor() {
 
         val declarations = RobustPrototypeIndex.findDeclarations(element.project, id)
         logger.debug { "Renaming from a reference to '$id': ${declarations.size} declarations" }
-        return declarations.singleOrNull()
+        // A variant is renamed at its item of `values`: the `id:` above it declares all of them,
+        // and its value is a mapping no manipulator would write a name into.
+        val declaration = declarations.singleOrNull() ?: return null
+        return RobustYamlContext.variantItem(declaration, id) ?: declaration
     }
 
     override fun findReferences(
@@ -94,6 +101,17 @@ class RobustRenameProcessor : RenamePsiElementProcessor() {
         val project = element.project
         CommandProcessor.getInstance().markCurrentCommandAsGlobal(project)
 
+        // A write through the manipulator is a PSI change, and the platform reformats every changed
+        // range when the command ends: the first rename in the sandbox turned
+        // `[ [AirSensorFreezerBase, GasVentPump], …` into `[ [ AirSensorFreezerBase, s ], …` and dropped
+        // a whitespace-only line in `atmos_unary.yml`. A rename changes one word and nothing else.
+        PostprocessReformattingAspect.getInstance(project).disablePostprocessFormattingInside {
+            rewrite(project, element, newName, usages)
+        }
+        listener?.elementRenamed(element)
+    }
+
+    private fun rewrite(project: Project, element: PsiElement, newName: String, usages: Array<UsageInfo>) {
         var rewritten = 0
         val touched = mutableListOf<VirtualFile>()
         for (usage in usages) {
@@ -118,13 +136,12 @@ class RobustRenameProcessor : RenamePsiElementProcessor() {
         // silently do nothing while every reference was rewritten, leaving them all dangling. One
         // edit at the anchor is also all that is needed: the aliases pointing at it follow by
         // themselves, the way they do for the engine.
-        val value = RobustYamlContext.resolvedScalar((element as? YAMLKeyValue)?.value)
+        val value = element as? YAMLScalar ?: RobustYamlContext.resolvedScalar((element as? YAMLKeyValue)?.value)
         if (value != null) {
             value.containingFile?.virtualFile?.let {
                 CommandProcessor.getInstance().addAffectedFiles(project, it)
             }
             ElementManipulators.getManipulator(value)?.handleContentChange(value, newName)
         }
-        listener?.elementRenamed(element)
     }
 }

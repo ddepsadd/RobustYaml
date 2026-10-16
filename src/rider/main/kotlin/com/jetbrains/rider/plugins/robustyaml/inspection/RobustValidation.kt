@@ -11,6 +11,10 @@ import com.jetbrains.rd.ide.model.RobustDataField
 import com.jetbrains.rider.plugins.robustyaml.RobustYamlContext
 import com.jetbrains.rider.plugins.robustyaml.backend.RobustBackend
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustDataFields
+import com.jetbrains.rider.plugins.robustyaml.index.RobustComponentNameIndex
+import com.jetbrains.rider.plugins.robustyaml.lookup.RobustComponentIndex
+import com.jetbrains.rider.plugins.robustyaml.lookup.RobustEntityComponents
+import com.jetbrains.rider.plugins.robustyaml.lookup.RobustEnums
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustGuidebook
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustLocalization
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustMigrations
@@ -28,6 +32,70 @@ import org.jetbrains.yaml.psi.YAMLSequence
 private val logger = logger<RobustValidation>()
 
 object RobustValidation {
+    /**
+     * A broken `enum.Type.Member`. [start] and [end] are offsets inside the text of the reference —
+     * the type when the enum is unknown, the member otherwise — and [replacements] are whole
+     * references, ready to be written in place of the old one.
+     */
+    data class EnumReferenceProblem(
+        val start: Int,
+        val end: Int,
+        val message: String,
+        val replacements: List<String>,
+    )
+
+    private val ENUM_REFERENCE = Regex("""enum\.[A-Za-z_][\w.+]*""")
+    private val NOT_A_NAME = Regex("""\d+""")
+
+    /**
+     * What the engine would make of [text] as an enum reference, or null when it would resolve — or
+     * when nothing can be said. Both failures are errors: `EnumSerializer.Validate` answers
+     * `ErrorNode("Failed to parse enum …")`, so `Content.YAMLLinter` fails the pull request, and at
+     * run time `Read` and `SpriteComponent.ParseKey` throw. A member is matched with its case, because
+     * `TryParseEnumReference` calls `Enum.Parse(type, value)` without `ignoreCase`.
+     *
+     * Silent where the engine is not strict or the rule knows too little: a member that is a number
+     * or a list (`Enum.Parse` takes both), a reference still being typed, and a checkout whose C# is
+     * not indexed at all — an empty list of enums would otherwise paint every reference red.
+     */
+    @JvmStatic
+    fun enumReference(
+        text: String,
+        members: (String) -> Set<String>,
+        names: () -> Collection<String>,
+    ): EnumReferenceProblem? {
+        if (!ENUM_REFERENCE.matches(text)) return null
+        val reference = RobustEnums.parse(text) ?: return null
+        val member = reference.member?.takeIf { it.isNotEmpty() } ?: return null
+        if (NOT_A_NAME.matches(member)) return null
+
+        val lastDot = text.lastIndexOf('.')
+        val declared = members(reference.type)
+        if (declared.isEmpty()) {
+            val known = names()
+            if (known.isEmpty()) return null
+            val shortName = RobustEnums.shortName(reference.type)
+            val typeStart = RobustEnums.PREFIX.length
+            return EnumReferenceProblem(
+                typeStart,
+                lastDot,
+                "Unknown enum '${reference.type}'",
+                ChangeEnumValueFix.suggest(shortName, known.toList()).map { "${RobustEnums.PREFIX}$it.$member" },
+            )
+        }
+        if (member in declared) return null
+        return EnumReferenceProblem(
+            lastDot + 1,
+            text.length,
+            "'$member' is not a member of enum ${RobustEnums.shortName(reference.type)}",
+            ChangeEnumValueFix.suggest(member, declared.toList()).map { text.substring(0, lastDot + 1) + it },
+        )
+    }
+
+    /** [enumReference] against the enums of the project. */
+    fun enumReference(project: Project, text: String): EnumReferenceProblem? =
+        enumReference(text, { RobustEnums.members(project, it) }, { RobustEnums.names(project) })
+
     data class UnknownField(val message: String, val suggestions: List<String>)
 
     /**
@@ -116,13 +184,15 @@ object RobustValidation {
                             ?.let { problems += it }
                     }
                     for (scalar in scalarsOf(entry.value)) {
-                        check(project, field.prototypeKind, scalar, scalar.textValue, critical)
+                        (check(project, field.prototypeKind, scalar, scalar.textValue, critical)
+                            ?: missingComponent(project, field, scalar, scalar.textValue))
                             ?.let { problems += it }
                     }
                 }
             else ->
                 for (scalar in scalarsOf(value)) {
-                    check(project, field.prototypeKind, scalar, scalar.textValue, critical)
+                    (check(project, field.prototypeKind, scalar, scalar.textValue, critical)
+                        ?: missingComponent(project, field, scalar, scalar.textValue))
                         ?.let { problems += it }
                 }
         }
@@ -503,6 +573,31 @@ object RobustValidation {
     }
 
     /**
+     * `EntProtoId<T>` asks more of an id than to be an entity: `EntProtoIdSerializer<T>.Validate`
+     * answers `"EntityPrototype X doesn't have a T."` unless the entity — with its parents merged in —
+     * carries the component `T` is registered as. 52 fields of the checkout are declared that way.
+     * Reported at the level of a dead id in a field, because it is the same kind of fault: the linter
+     * fails the pull request, the game loads and breaks only where the id is used.
+     *
+     * The name comes from the class the way the component factory derives it (suffix and side prefix
+     * removed). A class that renames itself with `[ComponentProtoName]` yields a name nobody declares,
+     * and the rule then says nothing rather than guess — as it does for a type argument that is not a
+     * component at all.
+     */
+    private fun missingComponent(project: Project, field: RobustDataField, element: PsiElement, raw: String): IdProblem? {
+        val className = ENT_PROTO_ID_OF.find(field.type)?.groupValues?.get(1) ?: return null
+        val component = RobustComponentNameIndex.protoName(className)
+        if (!RobustComponentIndex.isKnownComponent(project, component)) return null
+
+        val id = raw.trim()
+        if (!looksLikeId(id)) return null
+        if (component in RobustEntityComponents.of(project, id)) return null
+        return IdProblem(element, "Entity '$id' has no '$component' component, which this field requires", emptyList(), false)
+    }
+
+    private val ENT_PROTO_ID_OF = Regex("""\bEntProtoId<(\w+)>""")
+
+    /**
      * The prototype a guidebook embed names. Nothing checks those ids while the game loads, and the
      * page is what breaks: `GuideEntityEmbed.TryParseTag` spawns the entity outright, and the reagent
      * and discipline embeds give up on the tag. One embed of ss14-wega is dead this way —
@@ -585,6 +680,9 @@ object RobustValidation {
     fun unknownTag(carrier: PsiElement): TagProblem? {
         val tag = RobustYamlContext.taggedType(carrier) ?: return null
         if (tag in LOOSE_TYPES) return null
+        // Not a type of the field: the loader expands it before any serializer sees the value
+        // (`PrototypeManager.Variantization`), so it names no class to look for.
+        if (tag == RobustYamlContext.VARIANTS_TYPE) return null
 
         val allowed = tagTypes(carrier) ?: return null
         logger.debug { "Tag '$tag': ${allowed.size} allowed, known ${tag in allowed}" }

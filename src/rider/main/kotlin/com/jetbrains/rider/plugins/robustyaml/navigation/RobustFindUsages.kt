@@ -89,6 +89,10 @@ fun searchedTarget(element: PsiElement): SearchedTarget? {
 /** What a value stands for, whether it is written after a key or as an item of its sequence. */
 private fun targetOfValue(scalar: YAMLScalar): SearchedTarget? {
     val text = scalar.textValue.takeIf { it.isNotEmpty() } ?: return null
+    // An item of `values` under `id: !type:CreateVariants` declares a prototype of its own; the
+    // search starts from it the way it starts from `id: X`.
+    if (RobustYamlContext.variantDeclarationOf(scalar) != null) return SearchedTarget(text, localization = false)
+
     val keyValue = RobustYamlContext.owningKey(scalar) ?: return null
     if (RobustYamlContext.isPrototypeIdDeclaration(keyValue)) return null
 

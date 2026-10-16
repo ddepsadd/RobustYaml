@@ -75,10 +75,10 @@ object RobustSprites {
             return null
         }
 
-        spriteIn(mapping)?.let { return it }
+        spriteIn(mapping)?.let { return it.takeIf { it != OPAQUE } }
         if (component == null || name == null || prototype == null) return null
 
-        spriteIn(component)?.let { return it }
+        spriteIn(component)?.let { return it.takeIf { it != OPAQUE } }
         return inheritedSprite(stateKey.project, prototype, name)
     }
 
@@ -97,11 +97,17 @@ object RobustSprites {
         return null
     }
 
-    private fun spriteIn(mapping: YAMLMapping): String? =
-        (mapping.getKeyValueByKey(SPRITE_KEY)?.value as? YAMLScalar)
-            ?.textValue
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
+    /**
+     * The `sprite:` of [mapping], [OPAQUE] when one is written but is not a path, and null when none
+     * is. The middle answer stops the walk: `sprite: !type:CreateVariants` gives every variant a
+     * sprite of its own, and falling through to the parent's `.rsi` judged `pumpPressure` against a
+     * sprite the prototype never uses — every state of the ten variant files of atmospherics.
+     */
+    private fun spriteIn(mapping: YAMLMapping): String? {
+        val value = mapping.getKeyValueByKey(SPRITE_KEY)?.value ?: return null
+        val scalar = value as? YAMLScalar ?: return OPAQUE
+        return scalar.textValue.trim().takeIf { it.isNotEmpty() }
+    }
 
     /**
      * The states the value of [stateKey] may be one of, or null when nothing can be said — no
@@ -125,7 +131,7 @@ object RobustSprites {
      * a list shows a dozen at a time.
      */
     fun iconOf(project: Project, id: String): VirtualFile? {
-        val path = spriteOf(project, id, SPRITE_COMPONENT) ?: return null
+        val path = spriteOf(project, id, SPRITE_COMPONENT)?.takeIf { it != OPAQUE } ?: return null
         val rsi = RobustResources.resolve(project, path)?.takeIf { it.isDirectory } ?: return null
 
         val state = stateOf(project, id, mutableSetOf())
@@ -192,7 +198,7 @@ object RobustSprites {
 
     private fun inheritedSprite(project: Project, prototype: YAMLMapping, component: String): String? {
         for (parent in RobustYamlContext.parentIds(prototype)) {
-            spriteOf(project, parent, component)?.let { return it }
+            spriteOf(project, parent, component)?.let { return it.takeIf { it != OPAQUE } }
         }
         return null
     }
@@ -249,7 +255,10 @@ object RobustSprites {
         }
 
     /** Stands for "walked and found nothing", so that a miss is memoised as well as a hit. */
-    private const val ABSENT = " "
+    private const val ABSENT = "\u0000"
+
+    /** A `sprite:` that is written but is not a path; see [spriteIn]. Never a path itself. */
+    private const val OPAQUE = "\u0001"
 
     private const val META = "meta.json"
     private const val STATES = "\"states\""

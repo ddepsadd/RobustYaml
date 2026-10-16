@@ -42,8 +42,12 @@ class RobustSequenceIndentHandler : TypedHandlerDelegate() {
         if (!typed.dropLast(1).all { it == ' ' }) return Result.CONTINUE
 
         val indent = typed.length - 1
-        val owner = ownerLine(document, line) ?: return Result.CONTINUE
-        val target = sequenceIndent(document, owner, line)
+        // Right under `- !type:X`, where Enter leaves the caret at the keys of that item, a dash can
+        // only mean the next item of the same list: a sequence cannot open inside an item that holds
+        // a mapping. So it goes back to the dash above.
+        val above = if (line > 0) lineText(document, line - 1) else ""
+        val target = tagItemContentIndent(above)?.let { it - 2 }?.takeIf { indent == it + 2 }
+            ?: sequenceIndent(document, ownerLine(document, line) ?: return Result.CONTINUE, line)
         if (indent <= target) return Result.CONTINUE
 
         PsiDocumentManager.getInstance(project).commitDocument(document)
@@ -72,6 +76,33 @@ class RobustSequenceEnterHandler(private val original: EditorActionHandler) : Ed
         val lineEnd = document.getLineEndOffset(line)
 
         val text = lineText(document, line).trim()
+
+        // After `- !type:X` the next line is a key of that item, not a new item: 6631 times against
+        // 213 in the content. The platform leaves the caret at the column of the dash, where neither
+        // is written; it goes where the keys of the item stand, and a dash typed there is moved back
+        // to the list by the handler of `-`.
+        val itemContent = if (text.isEmpty() && line > 0) tagItemContentIndent(lineText(document, line - 1)) else null
+        if (itemContent != null) {
+            val indent = " ".repeat(itemContent)
+            document.replaceString(lineStart, lineEnd, indent)
+            editor.caretModel.moveToOffset(lineStart + indent.length)
+            logger.debug { "Enter after a tagged item: indent $itemContent" }
+            ApplicationManager.getApplication().invokeLater {
+                if (editor.isDisposed || line >= document.lineCount) return@invokeLater
+                val settled = lineText(document, line).toString()
+                if (settled.isNotBlank() || settled == indent) {
+                    if (settled == indent) editor.caretModel.moveToOffset(document.getLineStartOffset(line) + indent.length)
+                    return@invokeLater
+                }
+                WriteCommandAction.runWriteCommandAction(project) {
+                    val start = document.getLineStartOffset(line)
+                    document.replaceString(start, document.getLineEndOffset(line), indent)
+                    editor.caretModel.moveToOffset(start + indent.length)
+                }
+            }
+            return
+        }
+
         if (text.isNotEmpty() && text != DASH.toString()) {
             logger.debug { "Enter: line $line is '$text', not empty and not a dash" }
             return
@@ -194,3 +225,12 @@ private fun lineText(document: Document, line: Int): CharSequence =
         document.getLineStartOffset(line),
         document.getLineEndOffset(line),
     )
+
+private val TAGGED_ITEM = Regex("""^([ \t]*)-[ \t]+!type:[\w.+]+[ \t]*(?:#.*)?$""")
+
+/**
+ * The column the keys of an item stand at when [line] is a sequence item carrying nothing but a tag,
+ * `- !type:HealthChange`: two past the dash. Null for any other line.
+ */
+internal fun tagItemContentIndent(line: CharSequence): Int? =
+    TAGGED_ITEM.matchEntire(line)?.groupValues?.get(1)?.length?.plus(2)

@@ -46,6 +46,14 @@ class RobustYamlValueIndexTest {
         assertTrue(keys.containsAll(listOf("HideSpawnMenu", "Cargo")))
     }
 
+    /** `sequences:` of variants nests a list per variant; the line used to match nothing. */
+    @Test
+    fun `nested inline sequences are split`() {
+        val keys = values("""    sequences: [ [AirSensorVoxBase, GasVentPump], [AirSensorVoxBase, GasVentPumpAlt1] ] # vents""")
+
+        assertTrue(keys.containsAll(listOf("AirSensorVoxBase", "GasVentPump", "GasVentPumpAlt1")))
+    }
+
     /**
      * An anchor stands between the colon and the value, and reading it as the value cost the whole
      * line: 46 values of ss14-wega are written this way, and `door-remote-open-close-text` was not
@@ -157,6 +165,40 @@ class RobustYamlValueIndexTest {
         ).keys
 
         assertEquals(setOf(RobustYamlValueIndex.stateKey("Syndicate")), keys)
+    }
+
+    @Test
+    fun `a state inside a flow mapping is keyed too`() {
+        val keys = values("  icon: { sprite: Objects/Tools/wrench.rsi, state: icon }")
+
+        assertTrue(RobustYamlValueIndex.stateKey("icon") in keys)
+    }
+
+    @Test
+    fun `other keys that name a state and paths to a frame are keyed as states`() {
+        val keys = values(
+            """
+            - type: EntityStorageVisuals
+              stateDoorOpen: generic_open
+              magState: mag
+            - type: Parallax
+              path: "/Textures/Decals/dirty.rsi/damaged.png"
+            """,
+        )
+
+        for (state in listOf("generic_open", "mag", "damaged")) {
+            assertTrue(state, RobustYamlValueIndex.stateKey(state) in keys)
+        }
+    }
+
+    @Test
+    fun `a path to a frame in csharp is keyed by its state`() {
+        val keys = RobustYamlValueIndex.values(
+            """var icon = new SpriteSpecifier.Texture(new ResPath("/Textures/Decals/dirty.rsi/damaged.png"));""",
+            "cs",
+        ).keys
+
+        assertTrue(RobustYamlValueIndex.stateKey("damaged") in keys)
     }
 
     private fun values(text: String): Set<String> =

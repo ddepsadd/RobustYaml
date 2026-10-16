@@ -20,7 +20,7 @@ class RobustDataFieldIndex : FileBasedIndexExtension<String, String>() {
      * sandbox read back the index built before it, and the rule found no names at all — silently,
      * because an empty set of names is what a checkout without dictionaries would look like too.
      */
-    override fun getVersion(): Int = 9
+    override fun getVersion(): Int = 11
 
     override fun dependsOnFileContent(): Boolean = true
 
@@ -77,6 +77,20 @@ class RobustDataFieldIndex : FileBasedIndexExtension<String, String>() {
          * its type says both, and the two answer about different places in the YAML.
          */
         const val PROTOTYPE_VALUE_FIELD_KEY = "protoValueField:"
+
+        /**
+         * A YAML key some datafield declares as a path the engine resolves in the resources: a
+         * `ResPath` (or a collection of them), and the two specifiers whose scalar form is a path —
+         * `SoundSpecifier` (`useSound: /Audio/…` is a `SoundPathSpecifier`) and `SpriteSpecifier`
+         * (a texture). `ResPathSerializer.Validate` answers `File not found` for each that does not
+         * exist, yet the plugin knew five key names, and `mapPath:`, `gridPath:` and a dozen more had
+         * neither a jump nor the check. Trusted the way ids are: only when [NOT_PATH_FIELD_KEY] has no
+         * key of the same name.
+         */
+        const val PATH_FIELD_KEY = "pathField:"
+
+        /** A YAML key some datafield declares as anything but a path. */
+        const val NOT_PATH_FIELD_KEY = "notPathField:"
 
         private val MARKERS = listOf("class", "record", "struct")
         private const val REGISTER_MARKER = "RegisterComponent"
@@ -158,6 +172,8 @@ class RobustDataFieldIndex : FileBasedIndexExtension<String, String>() {
             val prototypeFields = mutableMapOf<String, String>()
             val prototypeValueFields = mutableMapOf<String, String>()
             val plainFields = mutableSetOf<String>()
+            val pathFields = mutableSetOf<String>()
+            val notPathFields = mutableSetOf<String>()
             for (attribute in ATTRIBUTE.findAll(text)) {
                 val owner = ownerAt(scopes, classes, attribute.range.first) ?: continue
                 val name = SPECIAL_NAMES[attribute.groupValues[1]]
@@ -170,6 +186,7 @@ class RobustDataFieldIndex : FileBasedIndexExtension<String, String>() {
                 }
                 val prototype = prototypeAt(text, attribute)
                 if (prototype != null) prototypeFields[name] = prototype else plainFields += name
+                if (isPathField(text, attribute)) pathFields += name else notPathFields += name
                 dictionaryValueAt(text, attribute)?.let { prototypeValueFields[name] = it }
             }
 
@@ -218,8 +235,36 @@ class RobustDataFieldIndex : FileBasedIndexExtension<String, String>() {
             for (name in plainFields) {
                 result[PLAIN_FIELD_KEY + name] = ""
             }
+            for (name in pathFields) {
+                result[PATH_FIELD_KEY + name] = ""
+            }
+            for (name in notPathFields) {
+                result[NOT_PATH_FIELD_KEY + name] = ""
+            }
             return result
         }
+
+        /**
+         * Whether the datafield after [attribute] is written as a path. A serializer of its own means
+         * the value is read some other way whatever the type says, so such a field is not one.
+         */
+        private fun isPathField(text: CharSequence, attribute: MatchResult): Boolean {
+            // `customTypeSerializer: typeof(ResPathSerializer)` is the one serializer of its own that
+            // still reads a path — `emergencyShuttlePath:` is declared exactly that way.
+            val arguments = argumentsOf(text, attribute)
+            if (CUSTOM_SERIALIZER.containsMatchIn(arguments)) return RES_PATH_SERIALIZER.containsMatchIn(arguments)
+            val type = FIELD_TYPE.find(text, attribute.range.last)?.groupValues?.get(1) ?: return false
+            return PATH_TYPE.matches(type.replace(" ", ""))
+        }
+
+        private val RES_PATH_SERIALIZER = Regex("""\bResPathSerializer\b""")
+
+        private val CUSTOM_SERIALIZER = Regex("""\bcustomTypeSerializer\s*:""")
+
+        private val PATH_TYPE = Regex(
+            """(?:(?:List|HashSet|IReadOnlyList|IReadOnlyCollection|IEnumerable|ICollection)<)?""" +
+                """(?:[\w.]+\.)?(?:ResPath|SoundSpecifier|SpriteSpecifier)\??>?(?:\[\])?\??""",
+        )
 
         /**
          * The prototype class a datafield names, or null when it names none. The order is the one

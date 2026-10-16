@@ -165,6 +165,44 @@ class RobustPrototypeIdIndexTest {
         assertEquals(setOf("Board"), ids.keys)
     }
 
+    /**
+     * `id: !type:CreateVariants` declares one prototype per item of `values` and none by the name of
+     * the tag: 132 ids of ss14-wega live only there, and the tag used to be indexed as an id itself.
+     */
+    @Test
+    fun `variants declare every id of their values`() {
+        val text =
+            """
+            - type: entity
+              parent: GasBinaryBase
+              id: !type:CreateVariants
+                values: [ GasPressurePump, GasPressurePumpAlt1 ]
+              name: gas pump
+            """.trimIndent()
+        val ids = RobustPrototypeIdIndex.prototypeIds(text)
+
+        assertEquals(setOf("GasPressurePump", "GasPressurePumpAlt1"), ids.keys)
+        assertEquals("entity", kindOf(ids, "GasPressurePumpAlt1"))
+        assertEquals(text.indexOf("GasPressurePumpAlt1"), offsetOf(ids, "GasPressurePumpAlt1"))
+    }
+
+    @Test
+    fun `variants may list their values as a block`() {
+        val text =
+            """
+            - type: constructionGraph
+              id: !type:CreateVariants
+                values:
+                - GasBinary
+                - GasBinaryAlt1
+              start: start
+            """.trimIndent()
+        val ids = RobustPrototypeIdIndex.prototypeIds(text)
+
+        assertEquals(setOf("GasBinary", "GasBinaryAlt1"), ids.keys)
+        assertEquals(text.indexOf("GasBinaryAlt1"), offsetOf(ids, "GasBinaryAlt1"))
+    }
+
     private fun ids(text: String): Map<String, String> =
         RobustPrototypeIdIndex.prototypeIds(text.trimIndent())
 

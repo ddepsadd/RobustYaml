@@ -263,7 +263,7 @@ public final class MeasureStates {
         }
     }
 
-    private static void collectParents(Block declaration, List<String> into) {
+    static void collectParents(Block declaration, List<String> into) {
         Block parent = declaration.child("parent");
         if (parent == null) return;
         if (parent.value != null) {

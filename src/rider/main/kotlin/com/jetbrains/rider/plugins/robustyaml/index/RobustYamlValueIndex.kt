@@ -22,7 +22,7 @@ import com.jetbrains.rider.plugins.robustyaml.lookup.RobustGuidebook
 class RobustYamlValueIndex : ScalarIndexExtension<String>() {
     override fun getName(): ID<String, Void> = NAME
 
-    override fun getVersion(): Int = 7
+    override fun getVersion(): Int = 9
 
     override fun dependsOnFileContent(): Boolean = true
 
@@ -49,7 +49,7 @@ class RobustYamlValueIndex : ScalarIndexExtension<String>() {
         private val SCALAR =
             Regex(
                 """(?m)^﻿?[ \t]*(?:-[ \t]+)?(?:([\w.-]+)[ \t]*:[ \t]*)?(?:&[\w-]+[ \t]+)?""" +
-                    """(\[[^\]\r\n]*\]|[^\s#\[\]]+)[ \t]*(?:#.*)?\r?$""",
+                    """(\[[^\r\n#]*\]|[^\s#\[\]]+)[ \t]*(?:#.*)?\r?$""",
             )
 
         private val PROTOTYPE_ID = Regex("""[A-Z][A-Za-z0-9]*""")
@@ -63,7 +63,37 @@ class RobustYamlValueIndex : ScalarIndexExtension<String>() {
 
         const val YAML_EXTENSION = "yml"
 
-        private const val STATE_KEY = "state"
+        /**
+         * A state name wherever the text writes one, not only as a line of its own. Three shapes, all
+         * of them a place a rename of the state has to see:
+         *
+         * - `state: icon` in any position of the line — 1126 of the values stand inside a flow mapping,
+         *   `icon: { sprite: Objects/Tools/wrench.rsi, state: icon }`, which the line regex above never
+         *   matches, and a file that writes its states only that way was never a candidate at all;
+         * - any other key that names a state — `stateDoorOpen`, `magState`, `dirtState`, and more than
+         *   a dozen others (107 `stateDoorClosed` alone) — which the rename cannot attribute to a
+         *   sprite, but has to show rather than leave behind unseen;
+         * - a path straight to the frame, `/Textures/Decals/dirty.rsi/damaged.png`.
+         *
+         * Loose on purpose: an extra key costs the index one more candidate file, never a wrong edit —
+         * the walk over the candidates decides what is what.
+         */
+        private val STATE_VALUE =
+            Regex("""(?:^|[\s{,\-])[A-Za-z]*[sS]tate[A-Za-z]*[ \t]*:[ \t]*["']?([A-Za-z0-9_][\w.\-]*)""")
+
+        private val STATE_IN_PATH = Regex("""\.rsi/([\w\-]+)\.png""")
+
+        @JvmStatic
+        fun states(text: CharSequence): Set<String> {
+            val found = linkedSetOf<String>()
+            STATE_VALUE.findAll(text).mapTo(found) { it.groupValues[1] }
+            STATE_IN_PATH.findAll(text).mapTo(found) { it.groupValues[1] }
+            return found
+        }
+
+        /** The state a path to a frame inside an `.rsi` names, or null for any other path. */
+        @JvmStatic
+        fun stateInPath(path: String): String? = STATE_IN_PATH.find(path)?.groupValues?.get(1)
 
         /**
          * The key a sprite state is indexed under. Unlike ids, the text alone does not say which
@@ -90,7 +120,7 @@ class RobustYamlValueIndex : ScalarIndexExtension<String>() {
                     when (link.kind) {
                         CodeLinkKind.PROTOTYPE_ID -> link.value
                         CodeLinkKind.SPRITE_STATE -> stateKey(link.value)
-                        CodeLinkKind.PATH -> null
+                        CodeLinkKind.PATH -> stateInPath(link.value)?.let(::stateKey)
                     }
                 }.associateWith { null }
 
@@ -99,6 +129,7 @@ class RobustYamlValueIndex : ScalarIndexExtension<String>() {
 
         fun values(text: CharSequence): Map<String, Void?> {
             val keys = mutableMapOf<String, Void?>()
+            for (state in states(text)) keys[stateKey(state)] = null
             for (match in SCALAR.findAll(text)) {
                 // The name of a key is a reference too when a mapping is keyed by messages:
                 // `accent-cowboy-words-1: accent-cowboy-replacement-1` mentions two of them.
@@ -107,15 +138,10 @@ class RobustYamlValueIndex : ScalarIndexExtension<String>() {
 
                 val value = match.groupValues[2]
 
-                // A state is a file name inside an `.rsi` — `icon`, `middle`, `0` — and fits neither
-                // shape below, so it is keyed apart. The prefix cannot collide with an id or a
-                // message: neither form allows a colon.
-                if (name == STATE_KEY && !value.startsWith('[')) {
-                    val state = value.trim('"', '\'')
-                    if (state.isNotEmpty()) keys[stateKey(state)] = null
-                }
                 val items =
-                    if (value.startsWith('[')) value.trim('[', ']').split(',')
+                    // Nested lists are read item by item: `sequences: [ [AirSensorVoxBase, GasVentPump] ]`
+                    // gives every variant its own parents, and the line used to match nothing at all.
+                    if (value.startsWith('[')) value.replace('[', ',').replace(']', ',').split(',')
                     else listOf(value)
 
                 for (item in items) {

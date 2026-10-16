@@ -123,6 +123,10 @@ namespace ReSharperPlugin.RobustYaml
                 var scope = services.Symbols.GetSymbolScope(found.Module, true, true);
                 var type = scope.GetTypeElementByCLRName(found.GetClrName()) ?? found;
 
+                var forms = new List<KeyValuePair<ITypeElement, ISubstitution>>
+                {
+                    new KeyValuePair<ITypeElement, ISubstitution>(type, EmptySubstitution.INSTANCE),
+                };
                 var keySegment = false;
                 foreach (var segment in path)
                 {
@@ -132,29 +136,40 @@ namespace ReSharperPlugin.RobustYaml
                         continue;
                     }
 
-                    var members = Collect(type, out var walked);
+                    var members = CollectForms(forms, out var walked);
                     if (!walked)
                         return Unbuilt;
 
-                    var step = members.FirstOrDefault(it => it.Name == segment);
+                    var step = members.FirstOrDefault(it => it.Field.Name == segment);
                     if (step == null)
                         return Resolved(result);
 
-                    if (step.Type.GetPresentableName(type.PresentationLanguage).Contains(Unresolved))
+                    type = step.Form;
+                    if (step.Field.Type.GetPresentableName(type.PresentationLanguage).Contains(Unresolved))
                         return Unbuilt;
 
-                    keySegment = IsDictionary(step.Type, type.Module);
-                    type = Unwrap(step.Type, type.Module);
-                    if (type == null)
+                    keySegment = IsDictionary(step.Field.Type, type.Module);
+                    var next = UnwrapDeclared(step.Field.Type, type.Module);
+                    var element = next?.GetTypeElement();
+                    if (element == null)
                         return Resolved(result);
+                    // The substitution goes along with the type: the field types above were built with
+                    // it, and dropping it here left `T` of a generic step unresolved one level down.
+                    var substitution = next.GetSubstitution();
+                    forms = WrittenAs(element, services)
+                        .Select(it => new KeyValuePair<ITypeElement, ISubstitution>(
+                            it, it.Equals(element) ? substitution : EmptySubstitution.INSTANCE))
+                        .ToList();
                 }
 
-                var fields = Collect(type, out var complete);
+                var fields = CollectForms(forms, out var complete);
                 if (!complete)
                     return Unbuilt;
 
-                foreach (var field in fields)
+                foreach (var owned in fields)
                 {
+                    var field = owned.Field;
+                    type = owned.Form;
                     var presentable = field.Type.GetPresentableName(type.PresentationLanguage);
                     if (presentable.Contains(Unresolved))
                         return Unbuilt;
@@ -458,14 +473,102 @@ namespace ReSharperPlugin.RobustYaml
         /// <see cref="InheritorLimit"/>: a limit reports "nothing is known here", never a result.
         /// Measured on ss14-wega, the widest hierarchy reaches 10 types of the 32 allowed.
         /// </summary>
-        private List<Field> Collect(ITypeElement root, out bool complete)
+        /// <summary>
+        /// The types a mapping of <paramref name="type"/> is really read as. Three abstract types of the
+        /// engine and the content declare no data field worth writing and are read by a serializer that
+        /// picks the concrete type from the keys of the mapping: <c>SpriteSpecifierSerializer</c> reads
+        /// <c>SpriteSpecifier.Rsi</c> (<c>sprite</c>, <c>state</c>), <c>SoundSpecifierTypeSerializer</c>
+        /// reads <c>SoundPathSpecifier</c> when <c>path</c> is there and <c>SoundCollectionSpecifier</c>
+        /// when only <c>collection</c> is, and <c>ConstructionGraphStepTypeSerializer</c> picks one of
+        /// seven steps by <c>material</c>, <c>tool</c>, <c>component</c>, <c>tag</c> and the rest. Their
+        /// keys together are what may be written there. Without this <c>soundHit:</c> offered only the
+        /// <c>params</c> of the base, and <c>sprites:</c> nothing at all.
+        /// </summary>
+        private static List<ITypeElement> WrittenAs(ITypeElement type, IPsiServices services)
+        {
+            var name = type.GetClrName().FullName;
+            if (name == SpriteSpecifier)
+            {
+                var rsi = type.NestedTypes.FirstOrDefault(it => it.ShortName == SpriteSpecifierRsi);
+                return new List<ITypeElement> { rsi ?? type };
+            }
+
+            if (!ReadByKeys.TryGetValue(name, out var concrete))
+                return new List<ITypeElement> { type };
+
+            var scope = services.Symbols.GetSymbolScope(type.Module, true, true);
+            var forms = concrete
+                .Select(it => scope.GetTypeElementByCLRName(it))
+                .Where(it => it != null)
+                .ToList();
+            return forms.Count > 0 ? forms : new List<ITypeElement> { type };
+        }
+
+        /// <summary>
+        /// The type a field of a wrapper type is really written as. <c>SatiationDictionary</c> is a
+        /// class around <c>Dictionary&lt;ProtoId&lt;SatiationTypePrototype&gt;, Satiation&gt; Data</c> that
+        /// exists only to implement <c>IRobustCloneable</c> (a workaround the content marks with a TODO
+        /// for RobustToolbox#6972), and its serializer hands <c>Data</c> to a plain
+        /// <c>DictionarySerializer</c>. Read as the class, <c>satiations:</c> had no key kind and no
+        /// value fields at all; read as the dictionary, <c>hunger</c>/<c>thirst</c> are offered as keys
+        /// and the fields of <c>Satiation</c> under them. It is the only wrapper of its kind among the
+        /// types the checkout reads from a mapping with a serializer of its own.
+        /// </summary>
+        private static IType ReadAsField(IType type)
+        {
+            var element = (type.Unlift() as IDeclaredType)?.GetTypeElement();
+            if (element == null || !WrittenAsField.TryGetValue(element.GetClrName().FullName, out var field))
+                return type;
+            var owner = element.GetMembers().OfType<ITypeOwner>().FirstOrDefault(it => it.ShortName == field);
+            return owner?.Type ?? type;
+        }
+
+        private sealed class OwnedField
+        {
+            public Field Field;
+            public ITypeElement Form;
+        }
+
+        /// <summary>The fields of every form, the first of a name winning — the base's own come first in each.</summary>
+        private List<OwnedField> CollectForms(
+            List<KeyValuePair<ITypeElement, ISubstitution>> forms,
+            out bool complete)
+        {
+            var result = new List<OwnedField>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            complete = true;
+            foreach (var pair in forms)
+            {
+                var form = pair.Key;
+                var fields = Collect(form, pair.Value, out var walked);
+                complete &= walked;
+                foreach (var field in fields)
+                {
+                    if (seen.Add(field.Name))
+                        result.Add(new OwnedField { Field = field, Form = form });
+                }
+            }
+
+            return result;
+        }
+
+        private List<Field> Collect(ITypeElement root, out bool complete) =>
+            Collect(root, EmptySubstitution.INSTANCE, out complete);
+
+        /// <summary>
+        /// <paramref name="rootSubstitution"/> is what the path brought here: reached through
+        /// <c>SatiationThresholds&lt;DamageSpecifier?&gt;</c>, the root is the generic class and its
+        /// <c>T</c> must stay <c>DamageSpecifier</c>, or <c>Dictionary&lt;SatiationValue, T&gt;</c> below
+        /// unwraps to a bare type parameter and the walk stops with nothing.
+        /// </summary>
+        private List<Field> Collect(ITypeElement root, ISubstitution rootSubstitution, out bool complete)
         {
             var result = new List<Field>();
             var seen = new HashSet<string>(StringComparer.Ordinal);
             var visited = new HashSet<string>(StringComparer.Ordinal);
 
             var queue = new Queue<KeyValuePair<ITypeElement, ISubstitution>>();
-            queue.Enqueue(new KeyValuePair<ITypeElement, ISubstitution>(root, EmptySubstitution.INSTANCE));
+            queue.Enqueue(new KeyValuePair<ITypeElement, ISubstitution>(root, rootSubstitution));
             visited.Add(root.GetClrName().FullName);
 
             while (queue.Count > 0 && visited.Count <= MaxTypes)
@@ -485,7 +588,7 @@ namespace ReSharperPlugin.RobustYaml
                     if (attribute == null && !(isRecord && IsRecordField(member)))
                         continue;
 
-                    var memberType = substitution.Apply(owner.Type);
+                    var memberType = ReadAsField(substitution.Apply(owner.Type));
 
                     if (attribute != null && WithoutSuffix(attribute.Name?.ShortName) == IncludeDataField)
                     {
@@ -640,10 +743,14 @@ namespace ReSharperPlugin.RobustYaml
                 .ToList();
         }
 
-        private static ITypeElement Unwrap(IType type, IPsiModule module)
+        private static ITypeElement Unwrap(IType type, IPsiModule module) =>
+            UnwrapDeclared(type, module)?.GetTypeElement();
+
+        /// <summary><see cref="Unwrap"/> with the substitution kept, for a walk that goes on below.</summary>
+        private static IDeclaredType UnwrapDeclared(IType type, IPsiModule module)
         {
             var unwrapped = UnwrapType(type, module) as IDeclaredType;
-            return unwrapped == null || unwrapped.IsString() ? null : unwrapped.GetTypeElement();
+            return unwrapped == null || unwrapped.IsString() ? null : unwrapped;
         }
 
         private static Kinds PrototypeKinds(IType type, IAttribute attribute, IPsiModule module)
@@ -927,6 +1034,32 @@ namespace ReSharperPlugin.RobustYaml
         private const int MaxTypes = 32;
         private const int MaxUnwrap = 4;
         private const string IncludeDataField = "IncludeDataField";
+        private const string SpriteSpecifier = "Robust.Shared.Utility.SpriteSpecifier";
+        private const string SpriteSpecifierRsi = "Rsi";
+
+        private static readonly Dictionary<string, string> WrittenAsField = new Dictionary<string, string>
+        {
+            ["Content.Shared.Nutrition.Components.SatiationDictionary"] = "Data",
+        };
+
+        private static readonly Dictionary<string, string[]> ReadByKeys = new Dictionary<string, string[]>
+        {
+            ["Robust.Shared.Audio.SoundSpecifier"] = new[]
+            {
+                "Robust.Shared.Audio.SoundPathSpecifier",
+                "Robust.Shared.Audio.SoundCollectionSpecifier",
+            },
+            ["Content.Shared.Construction.Steps.ConstructionGraphStep"] = new[]
+            {
+                "Content.Shared.Construction.Steps.MaterialConstructionGraphStep",
+                "Content.Shared.Construction.Steps.ToolConstructionGraphStep",
+                "Content.Shared.Construction.Steps.ComponentConstructionGraphStep",
+                "Content.Shared.Construction.Steps.TagConstructionGraphStep",
+                "Content.Shared.Construction.Steps.MultipleTagsConstructionGraphStep",
+                "Content.Shared.Construction.Steps.TemperatureConstructionGraphStep",
+                "Content.Shared.Construction.Steps.PartAssemblyConstructionGraphStep",
+            },
+        };
         private const string DataRecordAttribute = "DataRecord";
         private const string Unresolved = "???";
         private const string PrototypeAttribute = "Prototype";

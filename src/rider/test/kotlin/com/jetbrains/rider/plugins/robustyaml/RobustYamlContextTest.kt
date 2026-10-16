@@ -320,6 +320,73 @@ class RobustYamlContextTest : ParsingTestCase("", "yml", YAMLParserDefinition())
         assertEquals("fix1", RobustYamlContext.mappingOwner(key(file, "density"))?.keyText)
     }
 
+    /** An item of `values` under a variants `id:` declares a prototype, and its `id:` lists it. */
+    fun testVariantItemIsADeclaration() {
+        val file = parse(
+            """
+            - type: entity
+              id: !type:CreateVariants
+                values: [ GasFilter, GasFilterAlt1 ]
+              categories: !type:CreateVariants
+                sequences: [ [ ], [ HideSpawnMenu ] ]
+            """,
+        )
+        val id = key(file, "id")
+        val item = RobustYamlContext.variantItem(id, "GasFilterAlt1")
+
+        assertEquals("GasFilterAlt1", item?.textValue)
+        assertEquals(id, item?.let { RobustYamlContext.variantDeclarationOf(it) })
+        assertEquals(id, RobustYamlContext.variantOwner(key(file, "values")))
+        assertTrue(RobustYamlContext.declaresId(id, "GasFilter"))
+        assertTrue(item != null && RobustYamlContext.declaresId(item, "GasFilterAlt1"))
+        assertFalse(RobustYamlContext.declaresId(id, "HideSpawnMenu"))
+    }
+
+    /** `values:` is a name like any other outside a variants `id:`. */
+    fun testValuesOutsideVariantsDeclareNothing() {
+        val file = parse(
+            """
+            - type: entity
+              id: Thing
+              components:
+              - type: Foo
+                values: [ A, B ]
+            """,
+        )
+
+        assertNull(RobustYamlContext.variantOwner(key(file, "values")))
+        assertTrue(RobustYamlContext.declaresId(key(file, "id"), "Thing"))
+    }
+
+    /** A value under `graph: !type:CreateVariants` fills `graph`, not the `values:` it is written in. */
+    fun testVariantValueBelongsToItsField() {
+        val file = parse(
+            """
+            - type: entity
+              parent: !type:CreateVariants
+                sequences: [ [ AirSensorVoxBase, GasVentPump ], [ AirSensorVoxBase, GasVentPumpAlt1 ] ]
+              id: !type:CreateVariants
+                values: [ GasVentPumpVox, GasVentPumpVoxAlt1 ]
+              components:
+              - type: Construction
+                graph: !type:CreateVariants
+                  values: [ GasBinary, GasBinaryAlt1 ]
+            """,
+        )
+        val scalars = PsiTreeUtil.findChildrenOfType(file, YAMLScalar::class.java)
+
+        assertEquals("graph", RobustYamlContext.owningKey(scalars.first { it.textValue == "GasBinaryAlt1" })?.keyText)
+        assertEquals("parent", RobustYamlContext.owningKey(scalars.first { it.textValue == "GasVentPump" })?.keyText)
+        // The items of a variants `id:` declare, and keep the key they are listed under.
+        assertEquals("values", RobustYamlContext.owningKey(scalars.first { it.textValue == "GasVentPumpVox" })?.keyText)
+
+        val prototype = key(file, "id").parentMapping!!
+        assertEquals(
+            setOf("AirSensorVoxBase", "GasVentPump", "GasVentPumpAlt1"),
+            RobustYamlContext.parentIds(prototype).toSet(),
+        )
+    }
+
     private fun key(file: PsiFile, name: String): YAMLKeyValue =
         PsiTreeUtil.findChildrenOfType(file, YAMLKeyValue::class.java).first { it.keyText == name }
 
@@ -344,5 +411,46 @@ class RobustYamlContextTest : ParsingTestCase("", "yml", YAMLParserDefinition())
 
     private companion object {
         const val CARET = "<caret>"
+    }
+
+    fun testRepeatedKeyIsReportedAfterItsFirstOccurrence() {
+        val file = createPsiFile(
+            "a",
+            """
+            - type: entity
+              components:
+              - type: Sprite
+                layers:
+                - sprite: _Wega/Mobs/Customization/feroxi_ears.rsi
+                  state: feroxi-ears-inner
+                  state: feroxi-ears
+            """.trimIndent(),
+        )
+        val layer = PsiTreeUtil.findChildrenOfType(file, org.jetbrains.yaml.psi.YAMLMapping::class.java)
+            .single { it.getKeyValueByKey("sprite") != null }
+
+        val repeats = RobustYamlContext.duplicateKeys(layer)
+
+        assertEquals(1, repeats.size)
+        assertEquals("feroxi-ears", repeats.single().valueText)
+    }
+
+    fun testSameKeyInSiblingMappingsIsNotARepeat() {
+        val file = createPsiFile(
+            "a",
+            """
+            - type: entity
+              components:
+              - type: Sprite
+                state: a
+              - type: Item
+                state: b
+            """.trimIndent(),
+        )
+
+        val repeats = PsiTreeUtil.findChildrenOfType(file, org.jetbrains.yaml.psi.YAMLMapping::class.java)
+            .flatMap { RobustYamlContext.duplicateKeys(it) }
+
+        assertEquals(emptyList<YAMLKeyValue>(), repeats)
     }
 }

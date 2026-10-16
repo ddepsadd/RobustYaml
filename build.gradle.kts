@@ -169,9 +169,18 @@ tasks.buildPlugin {
     finalizedBy(copyPluginZip)
 }
 
+// Plugins for the sandbox alone — a theme, say — kept out of the repository: `SandboxPlugins` is read
+// from ~/.gradle/gradle.properties as a comma-separated list of `id:version`, so CI and other
+// contributors never download them. Installing one by hand inside the sandbox does not last:
+// `prepareSandbox` is a `Sync` over the plugins directory and wipes whatever it did not put there.
+val SandboxPlugins: List<String> = providers.gradleProperty("SandboxPlugins").orNull
+    ?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
+    .orEmpty()
+
 dependencies {
     intellijPlatform {
         rider(ProductVersion) { useInstaller.set(false) }
+        SandboxPlugins.forEach { plugin(it) }
         jetbrainsRuntime()
         bundledPlugin("org.jetbrains.plugins.yaml")
         bundledModule("intellij.rider.rdclient.dotnet")
