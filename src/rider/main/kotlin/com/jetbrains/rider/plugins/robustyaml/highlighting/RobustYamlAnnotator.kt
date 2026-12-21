@@ -140,7 +140,7 @@ class RobustYamlAnnotator : Annotator {
         for (problem in RobustValidation.prototypeIdValues(keyValue)) {
             val severity = if (problem.critical) HighlightSeverity.ERROR else HighlightSeverity.WARNING
             var builder = holder.newAnnotation(severity, problem.message)
-                .range(problem.element)
+                .range(problem.range)
             if (!problem.critical) builder = builder.enforcedTextAttributes(RobustYamlColors.waveAttributes(false))
             for ((rank, suggestion) in problem.suggestions.withIndex()) {
                 builder = builder.withFix(ChangePrototypeIdFix(problem.element, suggestion, rank))

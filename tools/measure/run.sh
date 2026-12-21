@@ -20,9 +20,12 @@ if [ ! -d "$classes" ]; then
   exit 1
 fi
 
-dist=$(ls -d "$HOME"/.gradle/caches/*/transforms/*/transformed/riderRD-* 2>/dev/null | head -1)
+# The distribution of the version the plugin is built against, not just any: after a platform
+# upgrade the cache holds both, and the older one sorts first.
+product=$(sed -n 's/^ProductVersion=\([^[:space:]]*\).*/\1/p' "$project/gradle.properties" | tr -d '\r')
+dist=$(ls -d "$HOME"/.gradle/caches/*/transforms/*/transformed/riderRD-"$product" 2>/dev/null | head -1)
 if [ -z "$dist" ]; then
-  echo "no unpacked Rider distribution under ~/.gradle/caches" >&2
+  echo "no unpacked Rider $product distribution under ~/.gradle/caches; run ./gradlew :compileKotlin first" >&2
   exit 1
 fi
 
@@ -42,10 +45,10 @@ echo '{}' >"$work/home/product-info.json"
 # Kotlin function needs the interface, and reflection over plugin classes still needs nothing else.
 javac -nowarn -cp "$stdlib" -d "$work" "$here"/*.java
 
-for measurement in ${only:-MeasureHoles MeasureReferences MeasureMigrations MeasureRequired MeasureScalars MeasureLocalization MeasureTags MeasureFlags MeasureUsages MeasureLocaleRename MeasureAliases MeasureEntityLoc MeasureGuidebook MeasureTypedIds MeasureSiblings MeasureCodeLinks MeasureStates MeasureEnums MeasureStateKeys MeasureEntProtoComponents MeasurePathFields MeasureVariants MeasureDeadLocale}; do
+for measurement in ${only:-MeasureHoles MeasureReferences MeasureMigrations MeasureRequired MeasureScalars MeasureLocalization MeasureTags MeasureFlags MeasureUsages MeasureLocaleRename MeasureAliases MeasureEntityLoc MeasureGuidebook MeasureTypedIds MeasureSiblings MeasureCodeLinks MeasureStates MeasureEnums MeasureStateKeys MeasureEntProtoComponents MeasurePathFields MeasureVariants MeasureDictionaryKeys MeasureOwnedIds MeasureDeadLocale}; do
   echo "== $measurement"
   java -Didea.home.path="$work/home" \
-    -cp "$work:$classes:$stdlib:$dist/lib/*:$dist/plugins/yaml/lib/*" \
+    -cp "$work:$classes:$stdlib:$dist/lib/*:$dist/plugins/yaml/lib/*:$dist/plugins/yaml/lib/modules/*:$dist/plugins/xml-plugin/lib/modules/*" \
     "$measurement" "$content"
   echo
 done

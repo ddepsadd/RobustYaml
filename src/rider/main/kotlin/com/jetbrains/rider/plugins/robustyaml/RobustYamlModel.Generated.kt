@@ -20,7 +20,8 @@ import kotlin.jvm.JvmStatic
  */
 class RobustYamlModel private constructor(
     private val _typeFields: RdCall<RobustFieldQuery, RobustFieldsReply>,
-    private val _typeImplementations: RdCall<RobustFieldQuery, RobustImplementationsReply>
+    private val _typeImplementations: RdCall<RobustFieldQuery, RobustImplementationsReply>,
+    private val _fieldRoles: RdCall<RobustFieldQuery, RobustImplementationsReply>
 ) : RdExtBase() {
     //companion
     
@@ -38,7 +39,7 @@ class RobustYamlModel private constructor(
         
         
         
-        const val serializationHash = 7183788757900203818L
+        const val serializationHash = -7690658626428274994L
         
     }
     override val serializersOwner: ISerializersOwner get() = RobustYamlModel
@@ -47,17 +48,20 @@ class RobustYamlModel private constructor(
     //fields
     val typeFields: IRdCall<RobustFieldQuery, RobustFieldsReply> get() = _typeFields
     val typeImplementations: IRdCall<RobustFieldQuery, RobustImplementationsReply> get() = _typeImplementations
+    val fieldRoles: IRdCall<RobustFieldQuery, RobustImplementationsReply> get() = _fieldRoles
     //methods
     //initializer
     init {
         bindableChildren.add("typeFields" to _typeFields)
         bindableChildren.add("typeImplementations" to _typeImplementations)
+        bindableChildren.add("fieldRoles" to _fieldRoles)
     }
     
     //secondary constructor
     internal constructor(
     ) : this(
         RdCall<RobustFieldQuery, RobustFieldsReply>(RobustFieldQuery, RobustFieldsReply),
+        RdCall<RobustFieldQuery, RobustImplementationsReply>(RobustFieldQuery, RobustImplementationsReply),
         RdCall<RobustFieldQuery, RobustImplementationsReply>(RobustFieldQuery, RobustImplementationsReply)
     )
     
@@ -69,6 +73,7 @@ class RobustYamlModel private constructor(
         printer.indent {
             print("typeFields = "); _typeFields.print(printer); println()
             print("typeImplementations = "); _typeImplementations.print(printer); println()
+            print("fieldRoles = "); _fieldRoles.print(printer); println()
         }
         printer.print(")")
     }
@@ -76,7 +81,8 @@ class RobustYamlModel private constructor(
     override fun deepClone(): RobustYamlModel   {
         return RobustYamlModel(
             _typeFields.deepClonePolymorphic(),
-            _typeImplementations.deepClonePolymorphic()
+            _typeImplementations.deepClonePolymorphic(),
+            _fieldRoles.deepClonePolymorphic()
         )
     }
     //contexts

@@ -1,11 +1,7 @@
 package com.jetbrains.rider.plugins.robustyaml
 
 import com.intellij.psi.PsiElement
-import com.intellij.psi.util.ReadActionCache
-import com.intellij.testFramework.ParsingTestCase
-import com.intellij.util.ProcessingContext
 import com.jetbrains.rider.plugins.robustyaml.navigation.RobustTargetElementEvaluator
-import org.jetbrains.yaml.YAMLParserDefinition
 import org.jetbrains.yaml.psi.YAMLKeyValue
 import org.jetbrains.yaml.psi.YAMLScalar
 
@@ -14,26 +10,7 @@ import org.jetbrains.yaml.psi.YAMLScalar
  * calls a named element, Alt+F7 refuses before any factory is consulted, which is what the id of a
  * prototype looked like: it is named by its value, not by its key.
  */
-class RobustTargetElementEvaluatorTest : ParsingTestCase("", "yml", YAMLParserDefinition()) {
-    override fun getTestDataPath(): String = "src/rider/test/data"
-
-    override fun skipSpaces(): Boolean = false
-
-    override fun setUp() {
-        super.setUp()
-        application.registerService(ReadActionCache::class.java, NoReadActionCache())
-    }
-
-    private class NoReadActionCache : ReadActionCache {
-        override val processingContext: ProcessingContext? get() = null
-
-        override fun <T> allowInWriteAction(action: () -> T): T = action()
-
-        override fun allowInWriteAction(action: Runnable) = action.run()
-
-        override fun disable() = Unit
-    }
-
+class RobustTargetElementEvaluatorTest : YamlParsingTestCase() {
     fun testCaretInsideTheValueNamesTheDeclaration() {
         val named = namedElementAt(
             """

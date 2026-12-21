@@ -2,12 +2,8 @@ package com.jetbrains.rider.plugins.robustyaml
 
 import com.intellij.psi.PsiFile
 import com.intellij.psi.util.PsiTreeUtil
-import com.intellij.psi.util.ReadActionCache
-import com.intellij.testFramework.ParsingTestCase
-import com.intellij.util.ProcessingContext
 import com.jetbrains.rider.plugins.robustyaml.documentation.CategoryDeclaration
 import com.jetbrains.rider.plugins.robustyaml.documentation.categoryAt
-import org.jetbrains.yaml.YAMLParserDefinition
 import org.jetbrains.yaml.psi.YAMLKeyValue
 
 /**
@@ -15,26 +11,7 @@ import org.jetbrains.yaml.psi.YAMLKeyValue
  * cases below are the shapes the content actually has: every category has a name, four of the twelve
  * have a description, two a suffix, and the flags are usually left at their defaults.
  */
-class RobustCategoryDocumentationTest : ParsingTestCase("", "yml", YAMLParserDefinition()) {
-    override fun getTestDataPath(): String = "src/rider/test/data"
-
-    override fun skipSpaces(): Boolean = false
-
-    override fun setUp() {
-        super.setUp()
-        application.registerService(ReadActionCache::class.java, NoReadActionCache())
-    }
-
-    private class NoReadActionCache : ReadActionCache {
-        override val processingContext: ProcessingContext? get() = null
-
-        override fun <T> allowInWriteAction(action: () -> T): T = action()
-
-        override fun allowInWriteAction(action: Runnable) = action.run()
-
-        override fun disable() = Unit
-    }
-
+class RobustCategoryDocumentationTest : YamlParsingTestCase() {
     fun testEveryKeyOfADeclarationIsRead() {
         val category = read(
             """

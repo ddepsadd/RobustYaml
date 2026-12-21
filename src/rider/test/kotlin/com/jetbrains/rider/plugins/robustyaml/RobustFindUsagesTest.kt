@@ -2,12 +2,8 @@ package com.jetbrains.rider.plugins.robustyaml
 
 import com.intellij.psi.PsiFile
 import com.intellij.psi.util.PsiTreeUtil
-import com.intellij.psi.util.ReadActionCache
-import com.intellij.testFramework.ParsingTestCase
-import com.intellij.util.ProcessingContext
 import com.jetbrains.rider.plugins.robustyaml.navigation.searchedTarget
 import com.jetbrains.rider.plugins.robustyaml.reference.PrototypeIdReference
-import org.jetbrains.yaml.YAMLParserDefinition
 import org.jetbrains.yaml.psi.YAMLKeyValue
 import org.jetbrains.yaml.psi.YAMLScalar
 
@@ -15,26 +11,7 @@ import org.jetbrains.yaml.psi.YAMLScalar
  * What Alt+F7 searches for, and what counts as a usage of it. Neither question can be answered by
  * the stock searcher: it looks for the name of the element, and the name of `id: Crowbar` is `id`.
  */
-class RobustFindUsagesTest : ParsingTestCase("", "yml", YAMLParserDefinition()) {
-    override fun getTestDataPath(): String = "src/rider/test/data"
-
-    override fun skipSpaces(): Boolean = false
-
-    override fun setUp() {
-        super.setUp()
-        application.registerService(ReadActionCache::class.java, NoReadActionCache())
-    }
-
-    private class NoReadActionCache : ReadActionCache {
-        override val processingContext: ProcessingContext? get() = null
-
-        override fun <T> allowInWriteAction(action: () -> T): T = action()
-
-        override fun allowInWriteAction(action: Runnable) = action.run()
-
-        override fun disable() = Unit
-    }
-
+class RobustFindUsagesTest : YamlParsingTestCase() {
     fun testIdOfAPrototypeIsSearchedByItsValue() {
         val file = parse(
             """

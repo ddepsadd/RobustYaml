@@ -38,7 +38,7 @@ class PrototypeIdCodeReference(
     file: PsiFile,
     range: TextRange,
     private val id: String,
-    private val kind: String?,
+    val kind: String?,
 ) : PsiReferenceBase<PsiFile>(file, range, true) {
 
     override fun resolve(): PsiElement? =

@@ -60,8 +60,18 @@ class RobustPrototypeDocumentationProvider : DocumentationTargetProvider {
         val declaration = keyValue?.let { RobustYamlContext.declarationAround(it) }
         val origin = declaration?.let { RobustYamlContext.originTo(it, keyValue) }
         val root = origin?.root ?: declaration?.let { RobustDataFields.rootClass(project, it) }
+
+        // On a declaration's own `id:` and `parent:` the kind is not a guess: it is the declaration's,
+        // and inheritance never crosses kinds. The field says nothing there (`id` is a plain string),
+        // so with `Zombie` declared by six kinds the hover over its own `id:` had nothing to pick from
+        // and stayed silent.
+        val ownKind = declaration
+            ?.takeIf { !it.isComponent && keyValue?.parentMapping === it.mapping && keyValue?.keyText in OWN_KIND_KEYS }
+            ?.name
+            ?.takeIf { it in kinds }
+        val named = ownKind?.let { setOf(it) } ?: kinds
         logger.debug {
-            "Prototype target for '$id': kinds=$kinds key=${keyValue?.keyText} " +
+            "Prototype target for '$id': kinds=$named key=${keyValue?.keyText} " +
                 "declaration=${declaration?.name} path=${origin?.path} root=$root"
         }
 
@@ -72,12 +82,15 @@ class RobustPrototypeDocumentationProvider : DocumentationTargetProvider {
                 root = root.takeIf { origin != null },
                 path = origin?.path.orEmpty(),
                 field = keyValue?.keyText.orEmpty(),
-                kinds = kinds,
+                kinds = named,
                 untyped = RobustYamlContext.isPrototypeId(scalar),
             ),
         )
     }
 }
+
+/** Keys of a declaration whose value names a prototype of the declaration's own kind. */
+private val OWN_KIND_KEYS = setOf("id", "parent")
 
 /** The keys of a category declaration that are worth showing. */
 internal data class CategoryDeclaration(

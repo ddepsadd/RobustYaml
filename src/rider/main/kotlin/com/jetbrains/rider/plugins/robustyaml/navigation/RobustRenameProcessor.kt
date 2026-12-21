@@ -13,9 +13,11 @@ import com.intellij.psi.impl.source.PostprocessReformattingAspect
 import com.intellij.psi.search.SearchScope
 import com.intellij.refactoring.listeners.RefactoringElementListener
 import com.intellij.refactoring.rename.RenamePsiElementProcessor
+import com.intellij.refactoring.rename.UnresolvableCollisionUsageInfo
 import com.intellij.usageView.UsageInfo
 import com.jetbrains.rider.plugins.robustyaml.RobustYamlContext
 import com.jetbrains.rider.plugins.robustyaml.lookup.PrototypeIdCodeReference
+import com.jetbrains.rider.plugins.robustyaml.lookup.RobustDictionaryKeys
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustPrototypeIndex
 import com.jetbrains.rider.plugins.robustyaml.reference.PrototypeIdReference
 import org.jetbrains.yaml.psi.YAMLKeyValue
@@ -49,6 +51,18 @@ class RobustRenameProcessor : RenamePsiElementProcessor() {
         // A value handed over as itself is an item of a sequence; the declaration is found by its
         // text either way. Renaming the item would rewrite the one line under the caret and leave
         // the declaration and every other reference behind.
+        // A key of a dictionary knows the kind it names, so the declaration is picked among the
+        // kinds rather than refused for having several: `Zombie` is declared six times, once as the
+        // game preset `weights:` means.
+        if (element is YAMLKeyValue && !RobustYamlContext.isPrototypeIdDeclaration(element)) {
+            RobustDictionaryKeys.kindOfKey(element)?.let { kind ->
+                val id = element.keyText
+                val declaration = RobustPrototypeIndex.findDeclarations(element.project, id, kind).singleOrNull()
+                    ?: return null
+                return RobustYamlContext.variantItem(declaration, id) ?: declaration
+            }
+        }
+
         val id = when {
             // An item of `values` is itself the declaration of one variant.
             element is YAMLScalar && RobustYamlContext.variantDeclarationOf(element) != null -> return element
@@ -74,12 +88,40 @@ class RobustRenameProcessor : RenamePsiElementProcessor() {
         val target = searchedTarget(element) ?: return emptyList()
 
         val references = mutableListOf<PsiReference>()
-        processReferences(element.project, target) {
-            references += it
-            true
-        }
-        logger.debug { "Renaming '${target.name}': ${references.size} references" }
+        var uncertain = 0
+        processReferences(element.project, target, { references += it; true }) { uncertain++ }
+        logger.debug { "Renaming '${target.name}' (${target.kind}): ${references.size} references, $uncertain left out" }
         return references
+    }
+
+    /**
+     * The references whose kind the index cannot tell, while the id is declared by more than one kind
+     * — `proto: Zombie` when `Zombie` is a game preset and an entity at once. Rewriting them would be
+     * a guess either way, so they are shown in the conflicts dialog and left as they are; the walk runs
+     * again only for such ids, which is what keeps it off the common path.
+     */
+    override fun findCollisions(
+        element: PsiElement,
+        newName: String,
+        allRenames: MutableMap<out PsiElement, String>,
+        result: MutableList<UsageInfo>,
+    ) {
+        val target = searchedTarget(element) ?: return
+        val kind = target.kind ?: return
+        val others = RobustPrototypeIndex.sites(element.project, target.name).map { it.kind }.toSortedSet() - kind
+        if (others.isEmpty()) return
+
+        processReferences(element.project, target, { true }) { reference ->
+            val carrier = reference.element
+            val file = carrier.containingFile
+            val line = file?.viewProvider?.document?.getLineNumber(carrier.textRange.startOffset + reference.rangeInElement.startOffset)
+            val where = "${file?.name}${line?.let { ":${it + 1}" }.orEmpty()}"
+            result += object : UnresolvableCollisionUsageInfo(carrier, element) {
+                override fun getDescription(): String =
+                    "'${target.name}' in $where may name the ${others.joinToString("/")} rather than the $kind, " +
+                        "and is left as it is"
+            }
+        }
     }
 
     /**

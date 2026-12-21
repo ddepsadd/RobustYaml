@@ -2,10 +2,6 @@ package com.jetbrains.rider.plugins.robustyaml
 
 import com.intellij.psi.PsiFile
 import com.intellij.psi.util.PsiTreeUtil
-import com.intellij.psi.util.ReadActionCache
-import com.intellij.testFramework.ParsingTestCase
-import com.intellij.util.ProcessingContext
-import org.jetbrains.yaml.YAMLParserDefinition
 import org.jetbrains.yaml.psi.YAMLKeyValue
 import org.jetbrains.yaml.psi.YAMLScalar
 
@@ -19,16 +15,7 @@ import org.jetbrains.yaml.psi.YAMLScalar
  * and on `station_beacon.yml:3`, where the trailing space is the author's, the hint came out a
  * column away from the id. The symptom of the cure looked exactly like the symptom of the disease.
  */
-class RobustInlayAnchorTest : ParsingTestCase("", "yml", YAMLParserDefinition()) {
-    override fun getTestDataPath(): String = "src/rider/test/data"
-
-    override fun skipSpaces(): Boolean = false
-
-    override fun setUp() {
-        super.setUp()
-        application.registerService(ReadActionCache::class.java, NoReadActionCache())
-    }
-
+class RobustInlayAnchorTest : YamlParsingTestCase() {
     fun testTrailingBlanksAreNotPartOfTheScalar() {
         val scalar = scalarOf("- type: entity\n  id: BaseStationBeacon \n")
 
@@ -64,13 +51,4 @@ class RobustInlayAnchorTest : ParsingTestCase("", "yml", YAMLParserDefinition())
         return key.value as YAMLScalar
     }
 
-    private class NoReadActionCache : ReadActionCache {
-        override val processingContext: ProcessingContext? get() = null
-
-        override fun <T> allowInWriteAction(action: () -> T): T = action()
-
-        override fun allowInWriteAction(action: Runnable) = action.run()
-
-        override fun disable() = Unit
-    }
 }

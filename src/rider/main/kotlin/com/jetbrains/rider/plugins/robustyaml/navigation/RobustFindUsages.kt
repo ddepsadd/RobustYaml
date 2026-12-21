@@ -21,12 +21,16 @@ import com.jetbrains.rider.plugins.robustyaml.RobustYamlContext
 import com.jetbrains.rider.plugins.robustyaml.index.RobustCodeLinks
 import com.jetbrains.rider.plugins.robustyaml.index.RobustYamlValueIndex
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustDataFields
+import com.jetbrains.rider.plugins.robustyaml.lookup.RobustDictionaryKeys
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustGuidebook
+import com.jetbrains.rider.plugins.robustyaml.lookup.PrototypeIdCodeReference
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustLocalization
+import com.jetbrains.rider.plugins.robustyaml.lookup.RobustPrototypeIndex
 import com.jetbrains.rider.plugins.robustyaml.lookup.processCodeIdUsages
 import com.jetbrains.rider.plugins.robustyaml.lookup.processLocaleTextUsages
 import com.jetbrains.rider.plugins.robustyaml.reference.LocalizationIdReference
 import com.jetbrains.rider.plugins.robustyaml.reference.PrototypeIdReference
+import com.jetbrains.rider.plugins.robustyaml.reference.PrototypeKeyReference
 import org.jetbrains.yaml.psi.YAMLAlias
 import org.jetbrains.yaml.psi.YAMLKeyValue
 import org.jetbrains.yaml.psi.YAMLScalar
@@ -59,8 +63,13 @@ class RobustFindUsagesHandlerFactory : FindUsagesHandlerFactory() {
     }
 }
 
-/** What is being searched for: the text of a reference, and the kind of reference it stands for. */
-data class SearchedTarget(val name: String, val localization: Boolean)
+/**
+ * What is being searched for: the text of a reference, and the kind of reference it stands for.
+ * [kind] is the prototype kind when the starting point knows it for certain — a declaration, or a key
+ * of a dictionary — and narrows only the references that know theirs as certainly: the keys. Values
+ * are matched by text as they always were.
+ */
+data class SearchedTarget(val name: String, val localization: Boolean, val kind: String? = null)
 
 /**
  * The caret may stand on the declaration or on a reference to it, and both must lead to the same
@@ -80,7 +89,16 @@ fun searchedTarget(element: PsiElement): SearchedTarget? {
         // Not `valueText`: it answers with an empty string for `id: *BackgammonBoard`, and thirteen
         // prototypes in the content are declared that way.
         val declared = RobustYamlContext.resolvedText(keyValue.value)
-        return declared?.takeIf { it.isNotEmpty() }?.let { SearchedTarget(it, localization = false) }
+        val kind = RobustYamlContext.declarationAround(keyValue)?.name
+        return declared?.takeIf { it.isNotEmpty() }?.let { SearchedTarget(it, localization = false, kind = kind) }
+    }
+
+    // The key itself names a prototype: `Zombie:` under `weights:`. The platform hands over the same
+    // key-value whether the caret stands on the key or in the value, so the key wins here, and the
+    // evaluator hands over the value on its own when the caret is there — see
+    // [RobustTargetElementEvaluator].
+    RobustDictionaryKeys.kindOfKey(keyValue)?.let { kind ->
+        return SearchedTarget(keyValue.keyText, localization = false, kind = kind)
     }
 
     return targetOfValue(keyValue.value as? YAMLScalar ?: return null)
@@ -145,17 +163,61 @@ internal fun processReferences(
     project: Project,
     target: SearchedTarget,
     consumer: (PsiReference) -> Boolean,
+    onUncertain: ((PsiReference) -> Unit)? = null,
 ): Boolean {
-    if (!processYamlReferences(project, target, consumer)) return false
+    if (target.localization) {
+        if (!processYamlReferences(project, target, consumer)) return false
+        // A localization key is named from C# as often as from a prototype — 5657 of the 56269
+        // messages of ss14-wega against 10875 — and those files have no PSI on the frontend.
+        return processLocaleTextUsages(project, target.name, consumer)
+    }
 
-    // A localization key is named from C# as often as from a prototype — 5657 of the 56269 messages
-    // of ss14-wega against 10875 — and those files have no PSI on the frontend to search through.
-    if (target.localization) return processLocaleTextUsages(project, target.name, consumer)
+    val filtered = kindFilter(project, target, consumer, onUncertain)
+    if (!processYamlReferences(project, target, filtered)) return false
 
     // An id is named from C# too, by the 1123 literals declared `EntProtoId` or `ProtoId<X>`. The
     // same walk answers both callers, so a rename that misses them cannot happen while the search
     // finds them: what Alt+F7 lists is what Shift+F6 rewrites.
-    return processCodeIdUsages(project, target.name, consumer)
+    return processCodeIdUsages(project, target.name, filtered)
+}
+
+/**
+ * Narrows the references to the kind of [target], when it has one. A reference recognises its target
+ * by the id alone ([PrototypeIdReference.isReferenceTo] has to: `Syndicate` is declared by four
+ * kinds), so without this the game preset `Zombie` collected `EntProtoId InitialInfectedRule = "Zombie"`
+ * and every other usage of the entity, and a rename started from the preset rewrote them all.
+ *
+ * Each reference is judged by the kind the index gives it. Another kind drops it. No kind at all is
+ * certain only when the id is declared by the target's kind alone; otherwise it goes to [onUncertain]
+ * when there is one — the rename lists those as conflicts and leaves them be — and to the consumer
+ * when there is not, because a search had better show a usage it cannot place than hide it.
+ */
+private fun kindFilter(
+    project: Project,
+    target: SearchedTarget,
+    consumer: (PsiReference) -> Boolean,
+    onUncertain: ((PsiReference) -> Unit)?,
+): (PsiReference) -> Boolean {
+    val kind = target.kind ?: return consumer
+    val alone = ReadAction.compute<Boolean, RuntimeException> {
+        RobustPrototypeIndex.sites(project, target.name).all { it.kind == kind }
+    }
+    return { reference ->
+        val actual = when (reference) {
+            is PrototypeIdReference -> reference.indexedKind()
+            is PrototypeIdCodeReference -> reference.kind
+            else -> kind
+        }
+        when {
+            actual == kind -> consumer(reference)
+            actual != null -> true
+            alone || onUncertain == null -> consumer(reference)
+            else -> {
+                onUncertain(reference)
+                true
+            }
+        }
+    }
 }
 
 private fun processYamlReferences(
@@ -204,8 +266,15 @@ private fun referencesIn(file: PsiFile, target: SearchedTarget): List<PsiReferen
             .mapNotNull { value -> value.references.firstOrNull { it is PrototypeIdReference } }
     }
 
-    return PsiTreeUtil.findChildrenOfType(file, YAMLScalar::class.java)
+    val values = PsiTreeUtil.findChildrenOfType(file, YAMLScalar::class.java)
         .mapNotNull { referenceOn(it, target) }
+    if (target.localization) return values
+
+    // A key is a token inside its key-value rather than a scalar, so the walk above never meets it.
+    val keys = PsiTreeUtil.findChildrenOfType(file, YAMLKeyValue::class.java)
+        .filter { it.keyText == target.name }
+        .mapNotNull { key -> key.references.firstOrNull { it is PrototypeKeyReference } }
+    return values + keys
 }
 
 private fun referenceOn(scalar: YAMLScalar, target: SearchedTarget): PsiReference? {
@@ -286,7 +355,7 @@ class RobustFindUsagesHandler(element: PsiElement, private val target: SearchedT
         options: FindUsagesOptions,
     ): Boolean {
         if (target.localization && !processDeclarations(processor)) return false
-        if (!processReferences(project, target) { processor.process(UsageInfo(it)) }) return false
+        if (!processReferences(project, target, consumer = { processor.process(UsageInfo(it)) })) return false
         return processAliasUsages(project, target) { processor.process(UsageInfo(it)) }
     }
 

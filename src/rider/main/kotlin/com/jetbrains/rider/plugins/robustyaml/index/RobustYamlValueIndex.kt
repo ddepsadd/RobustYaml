@@ -22,7 +22,7 @@ import com.jetbrains.rider.plugins.robustyaml.lookup.RobustGuidebook
 class RobustYamlValueIndex : ScalarIndexExtension<String>() {
     override fun getName(): ID<String, Void> = NAME
 
-    override fun getVersion(): Int = 9
+    override fun getVersion(): Int = 10
 
     override fun dependsOnFileContent(): Boolean = true
 
@@ -53,6 +53,17 @@ class RobustYamlValueIndex : ScalarIndexExtension<String>() {
             )
 
         private val PROTOTYPE_ID = Regex("""[A-Z][A-Za-z0-9]*""")
+
+        /**
+         * The name of a key, read on its own rather than as part of [SCALAR]. Keys are references too
+         * — `Zombie:` under `weights:` names a game preset, `Steel:` under `materials:` a material —
+         * and tied to the value they were lost whenever the value broke the line:
+         * `swappable-instrument-style-aah: {52: 0}` has a space inside its flow mapping, matched
+         * nothing, and 31 messages named that way looked unused. Keys inside a flow mapping are read
+         * the same way: `cost: { Telecrystal: 4 }` is how half the store prices are written.
+         */
+        private val KEY =
+            Regex("""(?m)(?:^﻿?|[{,])[ \t]*(?:-[ \t]+)?([A-Za-z][\w.-]*)[ \t]*:(?=[ \t]|\r?$)""")
 
         /**
          * Upper case and underscores are allowed because keys carry names: `job-description-wardenHelper`,
@@ -130,12 +141,13 @@ class RobustYamlValueIndex : ScalarIndexExtension<String>() {
         fun values(text: CharSequence): Map<String, Void?> {
             val keys = mutableMapOf<String, Void?>()
             for (state in states(text)) keys[stateKey(state)] = null
-            for (match in SCALAR.findAll(text)) {
-                // The name of a key is a reference too when a mapping is keyed by messages:
-                // `accent-cowboy-words-1: accent-cowboy-replacement-1` mentions two of them.
+            for (match in KEY.findAll(text)) {
+                // `accent-cowboy-words-1: accent-cowboy-replacement-1` is a mapping of one message onto
+                // another, and a dictionary keyed by ids names a prototype in every key.
                 val name = match.groupValues[1]
-                if (MESSAGE_ID.matches(name)) keys[name] = null
-
+                if (PROTOTYPE_ID.matches(name) || MESSAGE_ID.matches(name)) keys[name] = null
+            }
+            for (match in SCALAR.findAll(text)) {
                 val value = match.groupValues[2]
 
                 val items =

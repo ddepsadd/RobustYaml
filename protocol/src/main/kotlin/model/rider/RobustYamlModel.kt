@@ -44,5 +44,8 @@ object RobustYamlModel : Ext(SolutionModel.Solution) {
     init {
         call("typeFields", RobustFieldQuery, RobustFieldsReply)
         call("typeImplementations", RobustFieldQuery, RobustImplementationsReply)
+        // What the code that reads the field at the end of the path does with it — roles such as
+        // `spriteLayer`. The reply has the shape of the one above: resolved, and a list of names.
+        call("fieldRoles", RobustFieldQuery, RobustImplementationsReply)
     }
 }

@@ -1,37 +1,14 @@
 package com.jetbrains.rider.plugins.robustyaml
 
 import com.intellij.psi.PsiElement
-import com.intellij.psi.util.ReadActionCache
-import com.intellij.testFramework.ParsingTestCase
-import com.intellij.util.ProcessingContext
 import com.jetbrains.rider.plugins.robustyaml.completion.atSequenceItemValue
-import org.jetbrains.yaml.YAMLParserDefinition
 
 /**
  * Where a value is expected and where a key is. The text alone cannot say it — a key is recognised
  * by the colon left of the caret, and an item of a block sequence never has one — so an empty `- `
  * under a list of enum members was taken for a key and completion offered nothing at all.
  */
-class RobustCompletionPositionTest : ParsingTestCase("", "yml", YAMLParserDefinition()) {
-    override fun getTestDataPath(): String = "src/rider/test/data"
-
-    override fun skipSpaces(): Boolean = false
-
-    override fun setUp() {
-        super.setUp()
-        application.registerService(ReadActionCache::class.java, NoReadActionCache())
-    }
-
-    private class NoReadActionCache : ReadActionCache {
-        override val processingContext: ProcessingContext? get() = null
-
-        override fun <T> allowInWriteAction(action: () -> T): T = action()
-
-        override fun allowInWriteAction(action: Runnable) = action.run()
-
-        override fun disable() = Unit
-    }
-
+class RobustCompletionPositionTest : YamlParsingTestCase() {
     fun testItemOfASequenceIsAValue() {
         assertTrue(
             isValue(

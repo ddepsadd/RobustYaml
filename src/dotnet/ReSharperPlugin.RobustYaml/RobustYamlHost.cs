@@ -32,6 +32,7 @@ namespace ReSharperPlugin.RobustYaml
             var model = solution.GetProtocolSolution().GetRobustYamlModel();
             model.TypeFields.SetSync((_, query) => Fields(query.ClassName, query.Path));
             model.TypeImplementations.SetSync((_, query) => Implementations(query.ClassName, query.Path));
+            model.FieldRoles.SetSync((_, query) => Roles(query.ClassName, query.Path));
         }
 
         private sealed class Field
@@ -348,6 +349,170 @@ namespace ReSharperPlugin.RobustYaml
         }
 
         private const int InheritorLimit = 500;
+
+        /// <summary>
+        /// What the code that reads the field at the end of <paramref name="path"/> does with it. The
+        /// type of a datafield is often a plain <c>string</c> whose meaning lives at the call site:
+        /// <c>ClothingLayerBookmarkComponent.Layer</c> is a <c>string</c>, and only
+        /// <c>_sprite.LayerMapTryGet(equipee, bookmark.Layer, out _, false)</c> in the client says it is
+        /// the key of a sprite layer — a name some <c>map: [ … ]</c> of the wearer's sprite declares.
+        /// The answer is a set of role names, today one: <see cref="SpriteLayerRole"/>.
+        ///
+        /// Asked on demand and only for one field at a time: a reference search walks every file that
+        /// mentions the member's name, and <c>Layer</c> or <c>Name</c> are mentioned everywhere.
+        /// </summary>
+        private RobustImplementationsReply Roles(string className, List<string> path)
+        {
+            try
+            {
+                return RolesUnguarded(className, path);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                return UnbuiltImplementations;
+            }
+        }
+
+        private RobustImplementationsReply RolesUnguarded(string className, List<string> path)
+        {
+            if (path.Count == 0)
+                return NoImplementations;
+
+            using (ReadLockCookie.Create())
+            {
+                var services = mySolution.GetPsiServices();
+
+                List<ITypeElement> candidates;
+                using (CompilationContextCookie.GetExplicitUniversalContextIfNotSet())
+                {
+                    var universal = services.Symbols.GetSymbolScope(LibrarySymbolScope.FULL, caseSensitive: true);
+                    candidates = universal.GetElementsByShortName(className)
+                        .OfType<ITypeElement>()
+                        .OrderBy(it => (it as ITypeMember)?.GetContainingType() == null ? 0 : 1)
+                        .ToList();
+                }
+
+                foreach (var candidate in candidates)
+                {
+                    var reply = RolesOf(candidate, services, path);
+                    if (!reply.Resolved || reply.Names.Count > 0)
+                        return reply;
+                }
+
+                return new RobustImplementationsReply(candidates.Count > 0, new List<string>());
+            }
+        }
+
+        private RobustImplementationsReply RolesOf(ITypeElement found, IPsiServices services, List<string> path)
+        {
+            var context = ResolveContext(found.Module);
+            using (context == null
+                       ? CompilationContextCookie.GetExplicitUniversalContextIfNotSet()
+                       : CompilationContextCookie.GetOrCreate(context))
+            {
+                var scope = services.Symbols.GetSymbolScope(found.Module, true, true);
+                var type = scope.GetTypeElementByCLRName(found.GetClrName()) ?? found;
+
+                // Down to the type that owns the last segment, the way the implementations walk goes.
+                var keySegment = false;
+                for (var i = 0; i < path.Count - 1; i++)
+                {
+                    if (keySegment)
+                    {
+                        keySegment = false;
+                        continue;
+                    }
+
+                    var step = Collect(type, out var walked).FirstOrDefault(it => it.Name == path[i]);
+                    if (!walked)
+                        return UnbuiltImplementations;
+                    if (step == null)
+                        return NoImplementations;
+                    if (step.Type.GetPresentableName(type.PresentationLanguage).Contains(Unresolved))
+                        return UnbuiltImplementations;
+
+                    keySegment = IsDictionary(step.Type, type.Module);
+                    type = Unwrap(step.Type, type.Module);
+                    if (type == null)
+                        return NoImplementations;
+                }
+
+                var fields = Collect(type, out var complete);
+                if (!complete)
+                    return UnbuiltImplementations;
+                var field = fields.FirstOrDefault(it => it.Name == path[path.Count - 1]);
+                if (field == null)
+                    return NoImplementations;
+
+                var roles = new HashSet<string>(StringComparer.Ordinal);
+                var domain = SearchDomainFactory.Instance.CreateSearchDomain(mySolution, false);
+                foreach (var reference in services.Finder.FindReferences(field.Member, domain, NullProgressIndicator.Create()))
+                    CollectRoles(ExpressionOf(reference), roles, services, follow: true);
+
+                return new RobustImplementationsReply(true, roles.OrderBy(it => it, StringComparer.Ordinal).ToList());
+            }
+        }
+
+        /// <summary>
+        /// The role an expression reading the field gives it: the parameter it is passed to. One hop
+        /// through a local is followed, because the content writes <c>var key = comp.Layer;</c> as
+        /// often as it passes <c>comp.Layer</c> directly; anything further — a field of a system, a
+        /// return value — is a data flow this does not chase, and the answer then is simply no role.
+        /// </summary>
+        private static void CollectRoles(ICSharpExpression expression, HashSet<string> roles, IPsiServices services, bool follow)
+        {
+            if (expression == null)
+                return;
+
+            if (expression.Parent is ICSharpArgument argument && argument.Value == expression)
+            {
+                var parameter = argument.MatchingParameter?.Element;
+                var method = parameter?.ContainingParametersOwner as ITypeMember;
+                if (parameter?.ShortName == KeyParameter &&
+                    method != null &&
+                    method.ShortName.StartsWith(LayerMethodPrefix, StringComparison.Ordinal) &&
+                    SpriteTypes.Contains(method.GetContainingType()?.ShortName))
+                {
+                    roles.Add(SpriteLayerRole);
+                }
+                return;
+            }
+
+            if (!follow)
+                return;
+            if (!(expression.Parent is IExpressionInitializer initializer) || initializer.Value != expression)
+                return;
+            if (!(initializer.Parent is ILocalVariableDeclaration local) || local.DeclaredElement == null)
+                return;
+
+            var file = SearchDomainFactory.Instance.CreateSearchDomain(local.GetContainingFile());
+            foreach (var reference in services.Finder.FindReferences(local.DeclaredElement, file, NullProgressIndicator.Create()))
+                CollectRoles(ExpressionOf(reference), roles, services, follow: false);
+        }
+
+        /// <summary>
+        /// The expression a reference is read through: <c>bookmark.Layer</c> as a whole, whichever node
+        /// of it the reference reports — the expression itself or the identifier inside it.
+        /// </summary>
+        private static ICSharpExpression ExpressionOf(IReference reference)
+        {
+            var node = reference.GetTreeNode();
+            return node as ICSharpExpression ?? node?.GetContainingNode<ICSharpExpression>();
+        }
+
+        /// <summary>The field is the key of a sprite layer: it goes to a <c>key</c> of <c>SpriteSystem.Layer*</c>.</summary>
+        private const string SpriteLayerRole = "spriteLayer";
+
+        private const string KeyParameter = "key";
+        private const string LayerMethodPrefix = "Layer";
+
+        /// <summary>Every <c>Layer*</c> method taking a <c>key</c> is declared on one of these.</summary>
+        private static readonly HashSet<string> SpriteTypes =
+            new HashSet<string>(StringComparer.Ordinal) { "SpriteSystem", "SpriteComponent", "ISpriteComponent" };
 
         private static RobustFieldsReply Resolved(List<RobustDataField> fields) =>
             new RobustFieldsReply(true, fields);

@@ -2,11 +2,7 @@ package com.jetbrains.rider.plugins.robustyaml
 
 import com.intellij.psi.PsiFile
 import com.intellij.psi.util.PsiTreeUtil
-import com.intellij.psi.util.ReadActionCache
-import com.intellij.testFramework.ParsingTestCase
-import com.intellij.util.ProcessingContext
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustSprites
-import org.jetbrains.yaml.YAMLParserDefinition
 import org.jetbrains.yaml.psi.YAMLKeyValue
 
 /**
@@ -17,16 +13,7 @@ import org.jetbrains.yaml.psi.YAMLKeyValue
  * the index. That is enough for what goes wrong structurally — a state read against the wrong
  * mapping, a rule of the engine forgotten.
  */
-class RobustSpritePathTest : ParsingTestCase("", "yml", YAMLParserDefinition()) {
-    override fun getTestDataPath(): String = "src/rider/test/data"
-
-    override fun skipSpaces(): Boolean = false
-
-    override fun setUp() {
-        super.setUp()
-        application.registerService(ReadActionCache::class.java, NoReadActionCache())
-    }
-
+class RobustSpritePathTest : YamlParsingTestCase() {
     fun testTheLayerAnswersForItself() {
         val path = pathAt(
             """
@@ -118,13 +105,4 @@ class RobustSpritePathTest : ParsingTestCase("", "yml", YAMLParserDefinition()) 
         return RobustSprites.pathFor(state)
     }
 
-    private class NoReadActionCache : ReadActionCache {
-        override val processingContext: ProcessingContext? get() = null
-
-        override fun <T> allowInWriteAction(action: () -> T): T = action()
-
-        override fun allowInWriteAction(action: Runnable) = action.run()
-
-        override fun disable() = Unit
-    }
 }

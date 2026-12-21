@@ -218,4 +218,77 @@ class RobustDataFieldIndexTest {
             org.junit.Assert.assertTrue(name, RobustDataFieldIndex.NOT_PATH_FIELD_KEY + name in keys)
         }
     }
+
+    private fun dictionaryKeys(text: String): Map<String, String> =
+        RobustDataFieldIndex.index(text)
+            .filterKeys { it.startsWith(RobustDataFieldIndex.DICTIONARY_KEY_FIELD_KEY) }
+            .mapKeys { it.key.removePrefix(RobustDataFieldIndex.DICTIONARY_KEY_FIELD_KEY) }
+
+    /**
+     * The keys of a dictionary are recorded per owning class: `weights:` is keyed by strings in one
+     * class and by ids in its siblings, and the name alone cannot tell them apart.
+     */
+    @Test
+    fun `the keys of a dictionary are recorded per owner`() {
+        val keys = dictionaryKeys(
+            """
+            [Prototype]
+            public sealed partial class WeightedRandomPrototype : IWeightedRandomPrototype
+            {
+                [DataField(required: true)]
+                public Dictionary<string, float> Weights { get; private set; } = new();
+            }
+
+            [Prototype]
+            public sealed partial class WeightedRandomOrePrototype : IWeightedRandomPrototype<OrePrototype>
+            {
+                [DataField(required: true)]
+                public Dictionary<ProtoId<OrePrototype>, float> Weights { get; private set; } = new();
+            }
+            """.trimIndent(),
+        )
+
+        assertEquals(
+            mapOf(
+                "WeightedRandomPrototype.weights" to RobustDataFieldIndex.STRING_KEYS,
+                "WeightedRandomOrePrototype.weights" to "OrePrototype",
+            ),
+            keys,
+        )
+    }
+
+    /**
+     * The serializer over keys names their prototype, its twin over values does not; any other
+     * serializer of its own reads the mapping its own way, and the type beside it says nothing.
+     */
+    @Test
+    fun `the keys of a dictionary follow its serializer`() {
+        val keys = dictionaryKeys(
+            """
+            public sealed partial class DamageSpecifier
+            {
+                [DataField("types", customTypeSerializer: typeof(PrototypeIdDictionarySerializer<FixedPoint2, DamageTypePrototype>))]
+                public Dictionary<string, FixedPoint2> DamageDict = new();
+
+                [DataField(customTypeSerializer: typeof(PrototypeIdValueDictionarySerializer<string, EntityPrototype>))]
+                public Dictionary<string, string> Slots = new();
+
+                [DataField(customTypeSerializer: typeof(SomeOtherSerializer))]
+                public Dictionary<string, int> Odd = new();
+
+                [DataField] public Dictionary<EntProtoId, int> Counts = new();
+                [DataField] public Dictionary<Gas, float> Moles = new();
+                [DataField] public float NotADictionary;
+            }
+            """.trimIndent(),
+        )
+
+        assertEquals(
+            mapOf(
+                "DamageSpecifier.types" to "DamageTypePrototype",
+                "DamageSpecifier.counts" to "EntityPrototype",
+            ),
+            keys,
+        )
+    }
 }

@@ -37,7 +37,7 @@ val PublishToken = providers.gradleProperty("PublishToken").get()
 // previous SDK declares the previous wave, the host will not load it, and every hover, completion
 // and typed check that needs a C# type simply goes quiet — which is exactly how this plugin looks
 // while the backend is merely warming up. Only the leading branch is compared: the SDK carries a
-// package revision of its own (2026.2.0.1), and ProductVersion may carry an EAP suffix.
+// package revision of its own (2026.3.0.2), and ProductVersion may carry an EAP suffix.
 val SdkVersion = Regex("<SdkVersion>([^<]+)</SdkVersion>")
     .find(file("src/dotnet/Plugin.props").readText())
     ?.groupValues?.get(1)
@@ -52,6 +52,13 @@ if (branchOf(ProductVersion) == null || branchOf(ProductVersion) != branchOf(Sdk
             "against an SDK the host will not load.",
     )
 }
+
+// The build branch of the platform — 2026.3 is 263 — and the cap the descriptor declares on it. The
+// plugin stands on internal APIs of Rider, and a release line breaks them even within itself: 1.0.1,
+// built for 2026.2 and capped nowhere, loaded into 2026.3 and left Solution Explorer spinning on a
+// constructor that had changed. With `until-build` a newer Rider disables the plugin as incompatible
+// instead; the next line is built and tried first, then allowed.
+val PlatformBranch = branchOf(ProductVersion)!!.split('.').let { (year, minor) -> "${year.toInt() % 100}$minor" }
 
 allprojects {
     repositories {
@@ -187,9 +194,22 @@ dependencies {
         // The PSI of C#: `CSharpStringLiteralExpression` is what a reference inside a string
         // literal hangs on, and Rider hangs its own on the same class.
         bundledModule("intellij.rider.languages")
+        // 2026.3.2 split the PSI classes out of `intellij.rider.languages` into a module of their own
+        // (`CSharpStringLiteralExpression` among them). Same FQNs, same core-module visibility at
+        // runtime, so plugin.xml declares neither — declaring this one would bar the plugin from
+        // 2026.3.0, where it does not exist.
+        bundledModule("intellij.rider.languages.psi")
         // `PsiTreeElementBase`, the base of a structure view node, lives in a module of its own
         // rather than in the platform jars.
         bundledModule("intellij.platform.structureView")
+        // The PSI of XML left the platform for the bundled `com.intellij.xml` plugin in 2026.3;
+        // the guidebook is XML, and its references hang on `XmlAttributeValue`.
+        bundledModule("intellij.xml.psi")
+        // The guidebook test parses XML in a mock environment and registers the parser, the lexer
+        // and the AST factory by hand; those moved along with the PSI, into modules the plugin
+        // itself never references.
+        testBundledModule("intellij.xml.parser")
+        testBundledModule("intellij.xml.psi.impl")
         testFramework(TestFrameworkType.Platform)
     }
     testImplementation("junit:junit:4.13.2")
@@ -203,6 +223,7 @@ tasks.runIde {
 
 tasks.patchPluginXml {
     changeNotes.set(latestChangeNotes.replace(Regex("(?s)\r?\n"), "<br />\n"))
+    untilBuild.set("$PlatformBranch.*")
 }
 
 tasks.prepareSandbox {

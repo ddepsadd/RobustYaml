@@ -44,29 +44,36 @@ namespace JetBrains.Rider.Model
     //public fields
     [NotNull] public IRdEndpoint<RobustFieldQuery, RobustFieldsReply> TypeFields => _TypeFields;
     [NotNull] public IRdEndpoint<RobustFieldQuery, RobustImplementationsReply> TypeImplementations => _TypeImplementations;
+    [NotNull] public IRdEndpoint<RobustFieldQuery, RobustImplementationsReply> FieldRoles => _FieldRoles;
     
     //private fields
     [NotNull] private readonly RdCall<RobustFieldQuery, RobustFieldsReply> _TypeFields;
     [NotNull] private readonly RdCall<RobustFieldQuery, RobustImplementationsReply> _TypeImplementations;
+    [NotNull] private readonly RdCall<RobustFieldQuery, RobustImplementationsReply> _FieldRoles;
     
     //primary constructor
     private RobustYamlModel(
       [NotNull] RdCall<RobustFieldQuery, RobustFieldsReply> typeFields,
-      [NotNull] RdCall<RobustFieldQuery, RobustImplementationsReply> typeImplementations
+      [NotNull] RdCall<RobustFieldQuery, RobustImplementationsReply> typeImplementations,
+      [NotNull] RdCall<RobustFieldQuery, RobustImplementationsReply> fieldRoles
     )
     {
       if (typeFields == null) throw new ArgumentNullException("typeFields");
       if (typeImplementations == null) throw new ArgumentNullException("typeImplementations");
+      if (fieldRoles == null) throw new ArgumentNullException("fieldRoles");
       
       _TypeFields = typeFields;
       _TypeImplementations = typeImplementations;
+      _FieldRoles = fieldRoles;
       BindableChildren.Add(new KeyValuePair<string, object>("typeFields", _TypeFields));
       BindableChildren.Add(new KeyValuePair<string, object>("typeImplementations", _TypeImplementations));
+      BindableChildren.Add(new KeyValuePair<string, object>("fieldRoles", _FieldRoles));
     }
     //secondary constructor
     internal RobustYamlModel (
     ) : this (
       new RdCall<RobustFieldQuery, RobustFieldsReply>(RobustFieldQuery.Read, RobustFieldQuery.Write, RobustFieldsReply.Read, RobustFieldsReply.Write),
+      new RdCall<RobustFieldQuery, RobustImplementationsReply>(RobustFieldQuery.Read, RobustFieldQuery.Write, RobustImplementationsReply.Read, RobustImplementationsReply.Write),
       new RdCall<RobustFieldQuery, RobustImplementationsReply>(RobustFieldQuery.Read, RobustFieldQuery.Write, RobustImplementationsReply.Read, RobustImplementationsReply.Write)
     ) {}
     //deconstruct trait
@@ -74,7 +81,7 @@ namespace JetBrains.Rider.Model
     
     
     
-    protected override long SerializationHash => 7183788757900203818L;
+    protected override long SerializationHash => -7690658626428274994L;
     
     protected override Action<ISerializers> Register => RegisterDeclaredTypesSerializers;
     public static void RegisterDeclaredTypesSerializers(ISerializers serializers)
@@ -97,6 +104,7 @@ namespace JetBrains.Rider.Model
       using (printer.IndentCookie()) {
         printer.Print("typeFields = "); _TypeFields.PrintEx(printer); printer.Println();
         printer.Print("typeImplementations = "); _TypeImplementations.PrintEx(printer); printer.Println();
+        printer.Print("fieldRoles = "); _FieldRoles.PrintEx(printer); printer.Println();
       }
       printer.Print(")");
     }

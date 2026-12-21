@@ -125,7 +125,7 @@ final class Block {
         return line;
     }
 
-    private static String unquote(String text) {
+    static String unquote(String text) {
         if (text.length() >= 2) {
             char first = text.charAt(0);
             char last = text.charAt(text.length() - 1);

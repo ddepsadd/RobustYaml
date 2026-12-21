@@ -2,11 +2,7 @@ package com.jetbrains.rider.plugins.robustyaml
 
 import com.intellij.psi.PsiFile
 import com.intellij.psi.util.PsiTreeUtil
-import com.intellij.psi.util.ReadActionCache
-import com.intellij.testFramework.ParsingTestCase
-import com.intellij.util.ProcessingContext
 import com.jetbrains.rider.plugins.robustyaml.navigation.RobustRenameProcessor
-import org.jetbrains.yaml.YAMLParserDefinition
 import org.jetbrains.yaml.psi.YAMLKeyValue
 
 /**
@@ -14,26 +10,7 @@ import org.jetbrains.yaml.psi.YAMLKeyValue
  * rename would rewrite the key `id` instead; and a key that merely mentions an id is not the thing
  * being renamed at all.
  */
-class RobustRenameProcessorTest : ParsingTestCase("", "yml", YAMLParserDefinition()) {
-    override fun getTestDataPath(): String = "src/rider/test/data"
-
-    override fun skipSpaces(): Boolean = false
-
-    override fun setUp() {
-        super.setUp()
-        application.registerService(ReadActionCache::class.java, NoReadActionCache())
-    }
-
-    private class NoReadActionCache : ReadActionCache {
-        override val processingContext: ProcessingContext? get() = null
-
-        override fun <T> allowInWriteAction(action: () -> T): T = action()
-
-        override fun allowInWriteAction(action: Runnable) = action.run()
-
-        override fun disable() = Unit
-    }
-
+class RobustRenameProcessorTest : YamlParsingTestCase() {
     fun testDeclarationOfAnIdCanBeRenamed() {
         val file = parse(
             """

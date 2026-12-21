@@ -3,6 +3,8 @@ package com.jetbrains.rider.plugins.robustyaml.inspection
 import com.intellij.openapi.diagnostic.debug
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.TextRange
+import com.intellij.psi.ElementManipulators
 import com.intellij.psi.PsiElement
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.psi.xml.XmlAttributeValue
@@ -13,6 +15,7 @@ import com.jetbrains.rider.plugins.robustyaml.backend.RobustBackend
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustDataFields
 import com.jetbrains.rider.plugins.robustyaml.index.RobustComponentNameIndex
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustComponentIndex
+import com.jetbrains.rider.plugins.robustyaml.lookup.RobustDictionaryKeys
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustEntityComponents
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustEnums
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustGuidebook
@@ -107,7 +110,16 @@ object RobustValidation {
         val message: String,
         val suggestions: List<String>,
         val critical: Boolean,
-    )
+        /**
+         * Where inside [element] the id stands, when not the whole of it. A key of a mapping has no
+         * PSI of its own — `YAMLKeyValue.getKey` is a bare token — so the problem sits on the
+         * key-value and points at the key; the quick fix writes through the key-value's manipulator,
+         * which is the one for the key.
+         */
+        val rangeInElement: TextRange? = null,
+    ) {
+        val range: TextRange get() = rangeInElement?.shiftRight(element.textRange.startOffset) ?: element.textRange
+    }
 
     data class EnumProblem(val element: YAMLScalar, val message: String, val suggestions: List<String>)
 
@@ -163,7 +175,31 @@ object RobustValidation {
         return UnknownField("Unknown field '$name' in $owner", ChangeFieldNameFix.suggest(name, fields))
     }
 
-    fun prototypeIdValues(keyValue: YAMLKeyValue): List<IdProblem> {
+    fun prototypeIdValues(keyValue: YAMLKeyValue): List<IdProblem> =
+        typedIdValues(keyValue) + dictionaryKeyIds(keyValue)
+
+    /**
+     * The keys of a string-keyed dictionary that the rest of its keys say are ids of one kind:
+     * `Xenoborg:` among the game presets of `weights:`. Nothing else checks them — the type says
+     * `string`, and the engine finds out only when the rule picks the dead entry and logs
+     * "Invalid preset". A typed dictionary is left to [typedIdValues], which knows the same kind
+     * from the backend; asking here as well would report every dead key twice.
+     */
+    private fun dictionaryKeyIds(field: YAMLKeyValue): List<IdProblem> {
+        val mapping = field.value as? YAMLMapping ?: return emptyList()
+        val kind = RobustDictionaryKeys.kindOf(field) ?: return emptyList()
+        if (!RobustDictionaryKeys.isStringKeyed(field)) return emptyList()
+
+        val project = field.project
+        return mapping.keyValues.mapNotNull { entry ->
+            if (entry.key == null) return@mapNotNull null
+            check(project, kind, entry, entry.keyText, critical = false, keyRange(entry))
+        }
+    }
+
+    private fun keyRange(entry: YAMLKeyValue): TextRange = ElementManipulators.getValueTextRange(entry)
+
+    private fun typedIdValues(keyValue: YAMLKeyValue): List<IdProblem> {
         val field = typedField(keyValue) ?: return emptyList()
         if (field.prototypeKind == null && field.keyPrototypeKind == null) return emptyList()
 
@@ -177,10 +213,12 @@ object RobustValidation {
             // them as its keys, `Dictionary<string, EntProtoId>` as its values. Only the keys were
             // ever read, so `cash: {1: Telecrysta}` was a dead reference nothing could see — the key
             // above the value is a slot name the author invented, and the type is known one level up.
+            // The key is a token, not a `YAMLScalar`: the cast that used to stand here never held,
+            // and no key of a typed dictionary was ever checked.
             is YAMLMapping ->
                 for (entry in value.keyValues) {
-                    (entry.key as? YAMLScalar)?.let { key ->
-                        check(project, field.keyPrototypeKind, key, entry.keyText, critical)
+                    if (entry.key != null) {
+                        check(project, field.keyPrototypeKind, entry, entry.keyText, critical, keyRange(entry))
                             ?.let { problems += it }
                     }
                     for (scalar in scalarsOf(entry.value)) {
@@ -550,6 +588,7 @@ object RobustValidation {
         element: PsiElement,
         raw: String,
         critical: Boolean,
+        rangeInElement: TextRange? = null,
     ): IdProblem? {
         if (kind == null) return null
 
@@ -569,7 +608,7 @@ object RobustValidation {
         val suggestions =
             (listOfNotNull(reachable(project, renamed, kind)) +
                 ChangePrototypeIdFix.suggest(project, id, kind)).distinct()
-        return IdProblem(element, message, suggestions, critical)
+        return IdProblem(element, message, suggestions, critical, rangeInElement)
     }
 
     /**

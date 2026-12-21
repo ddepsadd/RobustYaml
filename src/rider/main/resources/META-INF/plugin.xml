@@ -12,6 +12,10 @@
          without it the class of the Structure View fails to load (NoClassDefFoundError) and the
          extension is dropped. It is the only class of the module the plugin references. -->
     <module name="intellij.yaml.backend" />
+    <!-- Since 2026.3 the PSI of XML is a module of the bundled `com.intellij.xml` plugin rather than
+         part of the platform: `XmlAttributeValue` and `XmlPatterns` live there, and the guidebook
+         references, its annotator and the walk of Find Usages over embeds all need them. -->
+    <module name="intellij.xml.psi" />
   </dependencies>
 
   <extensions defaultExtensionNs="com.intellij">
@@ -76,6 +80,8 @@
         implementation="com.jetbrains.rider.plugins.robustyaml.index.RobustLocaleUsageIndex" />
     <fileBasedIndex
         implementation="com.jetbrains.rider.plugins.robustyaml.index.RobustLocaleAffixIndex" />
+    <fileBasedIndex
+        implementation="com.jetbrains.rider.plugins.robustyaml.index.RobustSpriteLayerIndex" />
     <findUsagesHandlerFactory
         implementation="com.jetbrains.rider.plugins.robustyaml.navigation.RobustFindUsagesHandlerFactory" />
     <targetElementEvaluator

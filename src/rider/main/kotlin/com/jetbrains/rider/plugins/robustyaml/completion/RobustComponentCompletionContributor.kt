@@ -8,6 +8,7 @@ import com.intellij.codeInsight.completion.CompletionResultSet
 import com.intellij.codeInsight.completion.CompletionType
 import com.intellij.codeInsight.completion.InsertHandler
 import com.intellij.codeInsight.completion.InsertionContext
+import com.intellij.codeInsight.completion.PrioritizedLookupElement
 import com.intellij.codeInsight.lookup.LookupElement
 import com.intellij.codeInsight.lookup.LookupElementBuilder
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustSprites
@@ -29,6 +30,9 @@ import com.jetbrains.rider.plugins.robustyaml.backend.RobustBackend
 import com.jetbrains.rider.plugins.robustyaml.inspection.RobustValidation
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustComponentIndex
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustDataFields
+import com.jetbrains.rider.plugins.robustyaml.lookup.RobustDictionaryKeys
+import com.jetbrains.rider.plugins.robustyaml.lookup.RobustKeyUsage
+import com.jetbrains.rider.plugins.robustyaml.index.RobustSpriteLayerIndex
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustEnums
 import com.jetbrains.rider.plugins.robustyaml.project.RobustPrototypeRootsProvider
 import com.intellij.openapi.vfs.VfsUtilCore
@@ -115,8 +119,64 @@ class RobustComponentCompletionContributor : CompletionContributor() {
         extend(CompletionType.BASIC, PlatformPatterns.psiElement(), EnumValueProvider)
         extend(CompletionType.BASIC, PlatformPatterns.psiElement(), LocalizationIdProvider)
         extend(CompletionType.BASIC, PlatformPatterns.psiElement(), ColorNameProvider)
+        extend(CompletionType.BASIC, PlatformPatterns.psiElement(), SpriteLayerProvider)
         extend(CompletionType.BASIC, PlatformPatterns.psiElement(), DataFieldProvider)
     }
+}
+
+/**
+ * Names of sprite layers, for a string field the code hands to `SpriteSystem.Layer*` as its `key`.
+ * `layer:` of `ClothingLayerBookmark` is declared `string`, and nothing in the type says what it
+ * holds: only `_sprite.LayerMapTryGet(equipee, bookmark.Layer, …)` in the client does, so the backend
+ * is asked what the readers of the field do with it (`fieldRoles`), and the names come from the
+ * `map:` lists of the content ([RobustSpriteLayerIndex]).
+ *
+ * The answer is cached like every other backend one: on a cold cache the first Ctrl+Space finds
+ * nothing and starts the search, and the next typed letter asks again.
+ */
+private object SpriteLayerProvider : CompletionProvider<CompletionParameters>() {
+    override fun addCompletions(
+        parameters: CompletionParameters,
+        context: ProcessingContext,
+        result: CompletionResultSet,
+    ) {
+        val position = parameters.position
+        if (atMappingKey(parameters, position)) return
+        val scalar = PsiTreeUtil.getParentOfType(position, YAMLScalar::class.java, false) ?: return
+        val keyValue = RobustYamlContext.owningKey(scalar) ?: return
+
+        val field = RobustValidation.field(keyValue) ?: return
+        if (!isStringType(field.type)) return
+
+        val project = position.project
+        val declaration = RobustYamlContext.declarationAround(keyValue) ?: return
+        val origin = RobustYamlContext.originTo(declaration, keyValue) ?: return
+        val root = origin.root ?: RobustDataFields.rootClass(project, declaration) ?: return
+        val roles = RobustBackend.getInstance(project).cachedRoles(root, origin.path + keyValue.keyText)
+        if (roles == null) {
+            result.restartCompletionOnAnyPrefixChange()
+            return
+        }
+        if (SPRITE_LAYER_ROLE !in roles) return
+
+        val names = RobustSpriteLayerIndex.names(project)
+        logger.debug { "Sprite layers for '${keyValue.keyText}': ${names.size}" }
+        for (name in names) {
+            result.addElement(LookupElementBuilder.create(name).withTypeText("sprite layer", true))
+        }
+        if (names.isNotEmpty()) result.stopHere()
+    }
+
+    /** `string`, `string?`, and a collection of them: a list of keys is written item by item. */
+    private fun isStringType(type: String): Boolean {
+        var element = type.trim().removeSuffix("?").removeSuffix("[]")
+        STRING_COLLECTION.matchEntire(element)?.let { element = it.groupValues[1] }
+        return element.removeSuffix("?") == STRING_TYPE
+    }
+
+    private val STRING_COLLECTION = Regex("""\w+<(\w+\??)>""")
+    private const val STRING_TYPE = "string"
+    private const val SPRITE_LAYER_ROLE = "spriteLayer"
 }
 
 private object DataFieldProvider : CompletionProvider<CompletionParameters>() {
@@ -439,6 +499,19 @@ private fun dictionaryKeyHandler(position: PsiElement): KeyInsertHandler {
     return KeyInsertHandler.of(popup = false, inline = !nested)
 }
 
+/**
+ * The kind the keys of a dictionary name when the backend has nothing to say about them: the type
+ * says `string` and the keys already written say the rest — `weights:` of a `weightedRandom` lists
+ * game presets in one file and objective groups in another — or the type is an id the backend has not
+ * been asked about yet. The same answer the reference on those keys is built from, so what is offered
+ * here is what Ctrl+click and the warning agree with.
+ */
+private fun dictionaryKeyKind(parameters: CompletionParameters, position: PsiElement): String? {
+    if (!atMappingKey(parameters, position)) return null
+    val field = RobustDictionaryKeys.fieldAt(position) ?: return null
+    return RobustDictionaryKeys.kindOf(field)
+}
+
 private object PrototypeIdProvider : CompletionProvider<CompletionParameters>() {
     override fun addCompletions(
         parameters: CompletionParameters,
@@ -450,7 +523,9 @@ private object PrototypeIdProvider : CompletionProvider<CompletionParameters>() 
         val scalar = PsiTreeUtil.getParentOfType(position, YAMLScalar::class.java, false)
 
         val valueKind = scalar?.let { RobustValidation.expectedKind(it) }
-        val keyKind = if (valueKind == null) RobustValidation.keyKindAt(position) else null
+        val keyKind =
+            if (valueKind == null) RobustValidation.keyKindAt(position) ?: dictionaryKeyKind(parameters, position)
+            else null
         val kind = valueKind ?: keyKind
         val ids = when {
             kind != null -> RobustPrototypeIndex.idsOfKind(project, kind)
@@ -471,11 +546,18 @@ private object PrototypeIdProvider : CompletionProvider<CompletionParameters>() 
         // not offered again.
         val taken = if (keyKind != null) takenKeys(position) else emptySet()
         val keyHandler = if (keyKind != null) dictionaryKeyHandler(position) else null
+        // A key of a dictionary is ranked by how often the same field elsewhere already holds it —
+        // the presets the other `weights:` tables weigh come before `Sandbox` and `Deathmatch`. The
+        // count stands beside the id, so the order explains itself.
+        val usage = if (keyKind != null) RobustDictionaryKeys.fieldAt(position)?.let { RobustKeyUsage.counts(it) }.orEmpty() else emptyMap()
         for (id in ids) {
             if (id in taken) continue
             var element = LookupElementBuilder.create(id).withTypeText(typeText, true)
             if (keyHandler != null) element = element.withInsertHandler(keyHandler)
-            result.addElement(if (renderer == null) element else element.withRenderer(renderer))
+            val used = usage[id] ?: 0
+            if (used > 0) element = element.withTailText("  ×$used", true)
+            val shown = if (renderer == null) element else element.withRenderer(renderer)
+            result.addElement(if (used > 0) PrioritizedLookupElement.withPriority(shown, used.toDouble()) else shown)
         }
         if (kind != null && ids.isNotEmpty()) result.stopHere()
     }

@@ -20,7 +20,7 @@ class RobustDataFieldIndex : FileBasedIndexExtension<String, String>() {
      * sandbox read back the index built before it, and the rule found no names at all — silently,
      * because an empty set of names is what a checkout without dictionaries would look like too.
      */
-    override fun getVersion(): Int = 11
+    override fun getVersion(): Int = 13
 
     override fun dependsOnFileContent(): Boolean = true
 
@@ -92,6 +92,30 @@ class RobustDataFieldIndex : FileBasedIndexExtension<String, String>() {
         /** A YAML key some datafield declares as anything but a path. */
         const val NOT_PATH_FIELD_KEY = "notPathField:"
 
+        /**
+         * What the **keys** of the mapping a datafield writes are, keyed by `<owning class>.<field>`:
+         * a prototype class when they are ids (`Dictionary<ProtoId<X>, Y>`, `Dictionary<EntProtoId, Y>`,
+         * `PrototypeIdDictionarySerializer<Y, X>`), or [STRING_KEYS] when they are plain strings.
+         *
+         * Per owner rather than per name, unlike the keys above, and the reason is in the content:
+         * `weights:` is a `Dictionary<string, float>` in `WeightedRandomPrototype`, keyed by ore,
+         * species and entity ids in its three siblings, and by job ids in `JobWeightPrototype` — a
+         * name-wide rule would reject it as ambiguous, and it is exactly the one that needs answering.
+         */
+        const val DICTIONARY_KEY_FIELD_KEY = "dictKey:"
+
+        /** The keys of the dictionary are strings — whatever they name is decided where they are read. */
+        const val STRING_KEYS = "string"
+
+        /**
+         * The prototype class a datafield holds ids of, keyed by `<owning class>.<field>` — the same
+         * fact as [PROTOTYPE_FIELD_KEY], recorded per owner so that a name the checkout declares
+         * otherwise elsewhere still answers where its owner is known. `rules:` is `EntProtoId`s in
+         * `GamePresetPrototype` and spawn entries, a string or a recipe list in five other classes;
+         * by name it is rejected, and rename of a game rule entity walked past every preset.
+         */
+        const val OWNER_PROTOTYPE_FIELD_KEY = "ownerProtoField:"
+
         private val MARKERS = listOf("class", "record", "struct")
         private const val REGISTER_MARKER = "RegisterComponent"
         private const val COMPONENT_SUFFIX = "Component"
@@ -138,6 +162,9 @@ class RobustDataFieldIndex : FileBasedIndexExtension<String, String>() {
          */
         private const val VALUE_DICTIONARY_SERIALIZER = "PrototypeIdValueDictionarySerializer"
 
+        /** Its twin, which checks the keys of the dictionary instead. */
+        private const val KEY_DICTIONARY_SERIALIZER = "PrototypeIdDictionarySerializer"
+
         private val DICTIONARY = Regex("""\b\w*Dictionary\s*<""")
 
         private const val ENTITY_PROTOTYPE = "EntityPrototype"
@@ -170,10 +197,12 @@ class RobustDataFieldIndex : FileBasedIndexExtension<String, String>() {
             val fields = mutableMapOf<String, MutableSet<String>>()
             val required = mutableMapOf<String, MutableSet<String>>()
             val prototypeFields = mutableMapOf<String, String>()
+            val ownerPrototypeFields = mutableMapOf<String, String>()
             val prototypeValueFields = mutableMapOf<String, String>()
             val plainFields = mutableSetOf<String>()
             val pathFields = mutableSetOf<String>()
             val notPathFields = mutableSetOf<String>()
+            val dictionaryKeys = mutableMapOf<String, String>()
             for (attribute in ATTRIBUTE.findAll(text)) {
                 val owner = ownerAt(scopes, classes, attribute.range.first) ?: continue
                 val name = SPECIAL_NAMES[attribute.groupValues[1]]
@@ -186,8 +215,10 @@ class RobustDataFieldIndex : FileBasedIndexExtension<String, String>() {
                 }
                 val prototype = prototypeAt(text, attribute)
                 if (prototype != null) prototypeFields[name] = prototype else plainFields += name
+                if (prototype != null) ownerPrototypeFields["$owner.$name"] = prototype
                 if (isPathField(text, attribute)) pathFields += name else notPathFields += name
                 dictionaryValueAt(text, attribute)?.let { prototypeValueFields[name] = it }
+                dictionaryKeyAt(text, attribute)?.let { dictionaryKeys["$owner.$name"] = it }
             }
 
             val included = mutableMapOf<String, MutableSet<String>>()
@@ -226,6 +257,9 @@ class RobustDataFieldIndex : FileBasedIndexExtension<String, String>() {
                     ?: name.removeSuffix(PROTOTYPE_SUFFIX).replaceFirstChar { it.lowercase() }
                 result[PROTOTYPE_KEY + kind] = name
             }
+            for ((field, prototype) in ownerPrototypeFields) {
+                result[OWNER_PROTOTYPE_FIELD_KEY + field] = prototype
+            }
             for ((name, prototype) in prototypeFields) {
                 result[PROTOTYPE_FIELD_KEY + name] = prototype
             }
@@ -240,6 +274,9 @@ class RobustDataFieldIndex : FileBasedIndexExtension<String, String>() {
             }
             for (name in notPathFields) {
                 result[NOT_PATH_FIELD_KEY + name] = ""
+            }
+            for ((field, side) in dictionaryKeys) {
+                result[DICTIONARY_KEY_FIELD_KEY + field] = side
             }
             return result
         }
@@ -296,7 +333,27 @@ class RobustDataFieldIndex : FileBasedIndexExtension<String, String>() {
                 return last.takeIf { it.isNotEmpty() && serializer.groupValues[1] == VALUE_DICTIONARY_SERIALIZER }
             }
             val type = FIELD_TYPE.find(text, attribute.range.last)?.groupValues?.get(1) ?: return null
-            return prototypeIn(dictionaryValue(type) ?: return null)
+            return prototypeIn(dictionaryArgument(type, 1) ?: return null)
+        }
+
+        /**
+         * What the keys of the mapping this datafield writes are: a prototype class, [STRING_KEYS], or
+         * null when the field writes no dictionary or its keys are something else — an enum, a number.
+         * A serializer of its own decides the keys by itself, and only the one over prototype ids is
+         * understood; any other `customTypeSerializer` leaves the answer null.
+         */
+        private fun dictionaryKeyAt(text: CharSequence, attribute: MatchResult): String? {
+            val arguments = argumentsOf(text, attribute)
+            SERIALIZER.find(arguments)?.let { serializer ->
+                val last = lastArgument(serializer)
+                return last.takeIf { it.isNotEmpty() && serializer.groupValues[1] == KEY_DICTIONARY_SERIALIZER }
+            }
+            if (CUSTOM_SERIALIZER.containsMatchIn(arguments)) return null
+
+            val type = FIELD_TYPE.find(text, attribute.range.last)?.groupValues?.get(1) ?: return null
+            val key = dictionaryArgument(type, 0)?.trimEnd('?') ?: return null
+            if (key == "string" || key == "String") return STRING_KEYS
+            return prototypeIn(key)
         }
 
         private fun prototypeIn(type: String): String? {
@@ -308,24 +365,26 @@ class RobustDataFieldIndex : FileBasedIndexExtension<String, String>() {
             serializer.groupValues[2].substringAfterLast(',').trim().substringAfterLast('.')
 
         /**
-         * The value type of a dictionary, read by balancing the angle brackets rather than by a
-         * regex: the arguments nest (`Dictionary<string, List<ProtoId<X>>>`) and a comma inside a
-         * nested one is not the comma that separates key from value.
+         * The key ([index] 0) or value ([index] 1) type of a dictionary, read by balancing the angle
+         * brackets rather than by a regex: the arguments nest (`Dictionary<string, List<ProtoId<X>>>`)
+         * and a comma inside a nested one is not the comma that separates key from value.
          */
-        private fun dictionaryValue(type: String): String? {
+        private fun dictionaryArgument(type: String, index: Int): String? {
             val open = DICTIONARY.find(type)?.range?.last ?: return null
             var depth = 0
             var comma = -1
-            for (index in open until type.length) {
-                when (type[index]) {
+            for (at in open until type.length) {
+                when (type[at]) {
                     '<' -> depth++
                     '>' -> {
                         depth--
                         if (depth == 0) {
-                            return if (comma < 0) null else type.substring(comma + 1, index).trim()
+                            if (comma < 0) return null
+                            val argument = if (index == 0) type.substring(open + 1, comma) else type.substring(comma + 1, at)
+                            return argument.trim()
                         }
                     }
-                    ',' -> if (depth == 1 && comma < 0) comma = index
+                    ',' -> if (depth == 1 && comma < 0) comma = at
                 }
             }
             return null

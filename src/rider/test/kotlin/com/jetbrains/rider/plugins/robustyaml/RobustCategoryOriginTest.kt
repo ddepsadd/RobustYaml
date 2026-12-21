@@ -1,10 +1,6 @@
 package com.jetbrains.rider.plugins.robustyaml
 
 import com.intellij.psi.PsiFile
-import com.intellij.psi.util.ReadActionCache
-import com.intellij.testFramework.ParsingTestCase
-import com.intellij.util.ProcessingContext
-import org.jetbrains.yaml.YAMLParserDefinition
 import org.jetbrains.yaml.psi.YAMLScalar
 
 /**
@@ -12,26 +8,7 @@ import org.jetbrains.yaml.psi.YAMLScalar
  * a place the hover can go silent without saying anything, which is exactly what happened: the popup
  * either appears or it does not, and nothing in between is visible.
  */
-class RobustCategoryOriginTest : ParsingTestCase("", "yml", YAMLParserDefinition()) {
-    override fun getTestDataPath(): String = "src/rider/test/data"
-
-    override fun skipSpaces(): Boolean = false
-
-    override fun setUp() {
-        super.setUp()
-        application.registerService(ReadActionCache::class.java, NoReadActionCache())
-    }
-
-    private class NoReadActionCache : ReadActionCache {
-        override val processingContext: ProcessingContext? get() = null
-
-        override fun <T> allowInWriteAction(action: () -> T): T = action()
-
-        override fun allowInWriteAction(action: Runnable) = action.run()
-
-        override fun disable() = Unit
-    }
-
+class RobustCategoryOriginTest : YamlParsingTestCase() {
     /** The commonest form by far: 1091 of the 1140 values are written inline. */
     fun testInlineCategoryReachesItsKey() {
         val (scalar, file) = valueAt(

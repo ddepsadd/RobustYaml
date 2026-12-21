@@ -14,6 +14,7 @@ import com.jetbrains.rd.ide.model.RobustDataField
 import com.jetbrains.rd.ide.model.RobustFieldQuery
 import com.jetbrains.rd.ide.model.RobustFieldsReply
 import com.jetbrains.rd.ide.model.RobustImplementationsReply
+import com.jetbrains.rd.ide.model.RobustYamlModel
 import com.jetbrains.rd.ide.model.robustYamlModel
 import com.jetbrains.rider.projectView.hasSolution
 import com.jetbrains.rider.projectView.solution
@@ -33,6 +34,8 @@ class RobustBackend(private val project: Project, private val scope: CoroutineSc
     private val ready = ConcurrentHashMap<String, List<RobustDataField>>()
     private val implementationCache = ConcurrentHashMap<String, Deferred<List<String>>>()
     private val implementationsReady = ConcurrentHashMap<String, List<String>>()
+    private val roleCache = ConcurrentHashMap<String, Deferred<List<String>>>()
+    private val rolesReady = ConcurrentHashMap<String, List<String>>()
     private val restartPending = AtomicBoolean(false)
 
     init {
@@ -43,6 +46,8 @@ class RobustBackend(private val project: Project, private val scope: CoroutineSc
                 ready.clear()
                 implementationCache.clear()
                 implementationsReady.clear()
+                roleCache.clear()
+                rolesReady.clear()
             }
         })
     }
@@ -56,7 +61,29 @@ class RobustBackend(private val project: Project, private val scope: CoroutineSc
         if (!project.hasSolution) return null
         val key = keyOf(className, path)
         implementationsReady[key]?.let { return it }
-        implementationCache.computeIfAbsent(key) { loadImplementations(it, className, path) }
+        implementationCache.computeIfAbsent(key) {
+            loadNames(it, "implementations", implementationCache, implementationsReady, restart = true) { model ->
+                model.typeImplementations.startSuspending(RobustFieldQuery(className, path))
+            }
+        }
+        return null
+    }
+
+    /**
+     * What the code reading the field at the end of [path] does with it — `spriteLayer` when it is
+     * the key of a sprite layer. Same contract as [cachedImplementations]. The search behind it walks
+     * every file mentioning the member's name, so it is asked for one field at a time and only by
+     * completion; the daemon is not restarted on an answer, because nothing it paints depends on it.
+     */
+    fun cachedRoles(className: String, path: List<String>): List<String>? {
+        if (!project.hasSolution) return null
+        val key = keyOf(className, path)
+        rolesReady[key]?.let { return it }
+        roleCache.computeIfAbsent(key) {
+            loadNames(it, "roles", roleCache, rolesReady, restart = false) { model ->
+                model.fieldRoles.startSuspending(RobustFieldQuery(className, path))
+            }
+        }
         return null
     }
 
@@ -139,29 +166,35 @@ class RobustBackend(private val project: Project, private val scope: CoroutineSc
         }.map { it.fields }.getOrDefault(emptyList())
     }
 
-    private fun loadImplementations(
+    /**
+     * A call answering with a list of names — implementations of a tag, roles of a field. An answer
+     * that is not resolved is dropped from [pending] so the next ask tries again; a resolved one lands
+     * in [ready] until a `.cs` changes.
+     */
+    private fun loadNames(
         key: String,
-        className: String,
-        path: List<String>,
+        what: String,
+        pending: ConcurrentHashMap<String, Deferred<List<String>>>,
+        ready: ConcurrentHashMap<String, List<String>>,
+        restart: Boolean,
+        call: suspend (RobustYamlModel) -> RobustImplementationsReply,
     ): Deferred<List<String>> = scope.async {
         runCatching {
             val model = project.solution.robustYamlModel
             val scheduler = model.protocol?.scheduler
                 ?: return@runCatching RobustImplementationsReply(false, emptyList())
-            withContext(scheduler.asCoroutineDispatcher) {
-                model.typeImplementations.startSuspending(RobustFieldQuery(className, path))
-            }
+            withContext(scheduler.asCoroutineDispatcher) { call(model) }
         }.onSuccess { reply ->
-            logger.debug { "Backend returned ${reply.names.size} implementations for '$key'" }
+            logger.debug { "Backend returned ${reply.names.size} $what for '$key': ${reply.names}" }
             if (!reply.resolved) {
-                implementationCache.remove(key)
+                pending.remove(key)
             } else {
-                implementationsReady[key] = reply.names
-                if (reply.names.isNotEmpty()) scheduleRestart()
+                ready[key] = reply.names
+                if (restart && reply.names.isNotEmpty()) scheduleRestart()
             }
         }.onFailure {
-            logger.warn("Backend call failed for implementations of '$key'", it)
-            implementationCache.remove(key)
+            logger.warn("Backend call failed for $what of '$key'", it)
+            pending.remove(key)
         }.map { it.names }.getOrDefault(emptyList())
     }
 

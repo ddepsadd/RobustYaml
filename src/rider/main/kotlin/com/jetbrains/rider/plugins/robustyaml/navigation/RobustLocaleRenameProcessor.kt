@@ -79,10 +79,10 @@ class RobustLocaleRenameProcessor : RenamePsiElementProcessor() {
         val target = searchedTarget(element) ?: return emptyList()
 
         val references = mutableListOf<PsiReference>()
-        processReferences(element.project, target) {
+        processReferences(element.project, target, consumer = {
             references += it
             true
-        }
+        })
         logger.debug { "Renaming '${target.name}': ${references.size} references" }
         return references
     }

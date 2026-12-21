@@ -3,10 +3,7 @@ package com.jetbrains.rider.plugins.robustyaml
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
 import com.intellij.psi.util.PsiTreeUtil
-import com.intellij.psi.util.ReadActionCache
 import com.intellij.testFramework.ParsingTestCase
-import com.intellij.util.ProcessingContext
-import org.jetbrains.yaml.YAMLParserDefinition
 import org.jetbrains.yaml.psi.YAMLKeyValue
 import org.jetbrains.yaml.psi.YAMLScalar
 import org.jetbrains.yaml.psi.YAMLSequenceItem
@@ -20,28 +17,7 @@ import org.jetbrains.yaml.psi.YAMLSequenceItem
  * and Rider refuses to register its components without a solution. Everything under test here is a
  * pure walk over PSI, so a parser and a file are all it needs.
  */
-class RobustYamlContextTest : ParsingTestCase("", "yml", YAMLParserDefinition()) {
-    override fun getTestDataPath(): String = "src/rider/test/data"
-
-    override fun skipSpaces(): Boolean = false
-
-    override fun setUp() {
-        super.setUp()
-        // Reading the text of a scalar goes through this application service, and the mock
-        // application of a parsing test registers nothing by itself.
-        application.registerService(ReadActionCache::class.java, NoReadActionCache())
-    }
-
-    private class NoReadActionCache : ReadActionCache {
-        override val processingContext: ProcessingContext? get() = null
-
-        override fun <T> allowInWriteAction(action: () -> T): T = action()
-
-        override fun allowInWriteAction(action: Runnable) = action.run()
-
-        override fun disable() = Unit
-    }
-
+class RobustYamlContextTest : YamlParsingTestCase() {
     fun testPathOfDirectComponentKey() {
         val origin = originAt(
             """

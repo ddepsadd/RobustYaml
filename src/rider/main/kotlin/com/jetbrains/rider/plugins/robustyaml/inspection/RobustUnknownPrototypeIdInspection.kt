@@ -30,6 +30,7 @@ class RobustUnknownPrototypeIdInspection : LocalInspectionTool() {
                         problem.element,
                         problem.message,
                         highlightOf(problem.critical),
+                        problem.rangeInElement,
                         *fixes,
                     )
                 }

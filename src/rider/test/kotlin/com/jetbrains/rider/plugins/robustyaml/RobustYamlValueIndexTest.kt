@@ -203,4 +203,40 @@ class RobustYamlValueIndexTest {
 
     private fun values(text: String): Set<String> =
         RobustYamlValueIndex.values(text.trimIndent()).keys
+
+    /** A dictionary keyed by ids names a prototype in every key: `Zombie:` under `weights:`. */
+    @Test
+    fun `names of keys shaped like ids are indexed`() {
+        val keys = values(
+            """
+            - type: weightedRandom
+              id: WegaSecretLarge
+              weights:
+                Extended: 0.01 # fallback
+                Zombie: 0.05
+            """.trimIndent(),
+        )
+
+        assertTrue("Extended" in keys)
+        assertTrue("Zombie" in keys)
+    }
+
+    /**
+     * The name of a key does not depend on the value parsing: a flow mapping with a space inside it
+     * matched nothing as a value and used to take its key along.
+     */
+    @Test
+    fun `a key is indexed whatever its value looks like`() {
+        val keys = values("""      swappable-instrument-style-aah: {52: 0}""")
+
+        assertTrue("swappable-instrument-style-aah" in keys)
+    }
+
+    @Test
+    fun `keys of a flow mapping are indexed`() {
+        val keys = values("""    cost: { Telecrystal: 4, Gold: 1 }""")
+
+        assertTrue("Telecrystal" in keys)
+        assertTrue("Gold" in keys)
+    }
 }

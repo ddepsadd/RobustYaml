@@ -3,6 +3,7 @@ package com.jetbrains.rider.plugins.robustyaml.navigation
 import com.intellij.codeInsight.TargetElementEvaluatorEx2
 import com.intellij.psi.PsiElement
 import com.intellij.psi.util.PsiTreeUtil
+import com.jetbrains.rider.plugins.robustyaml.lookup.RobustDictionaryKeys
 import org.jetbrains.yaml.psi.YAMLKeyValue
 import org.jetbrains.yaml.psi.YAMLScalar
 import org.jetbrains.yaml.psi.YAMLSequenceItem
@@ -28,6 +29,13 @@ class RobustTargetElementEvaluator : TargetElementEvaluatorEx2() {
         if (item != null && PsiTreeUtil.isAncestor(value, item, false)) {
             val scalar = item.value as? YAMLScalar ?: return null
             return scalar.takeIf { searchedTarget(it) != null }
+        }
+
+        // A key that names a prototype is what the key-value stands for in [searchedTarget], so with
+        // the caret in the value the value is handed over itself — `Dictionary<ProtoId<X>, EntProtoId>`
+        // carries a reference on both sides, and the caret says which one is meant.
+        if (RobustDictionaryKeys.kindOfKey(keyValue) != null) {
+            (value as? YAMLScalar)?.takeIf { searchedTarget(it) != null }?.let { return it }
         }
 
         // Anything the search can work with, not just a declaration: a reference to a localization

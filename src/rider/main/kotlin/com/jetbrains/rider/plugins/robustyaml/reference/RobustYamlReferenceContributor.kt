@@ -21,6 +21,7 @@ import com.jetbrains.rider.plugins.robustyaml.RobustYamlContext
 import com.jetbrains.rider.plugins.robustyaml.inspection.RobustValidation
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustComponentIndex
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustDataFields
+import com.jetbrains.rider.plugins.robustyaml.lookup.RobustDictionaryKeys
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustGuidebook
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustLocalization
 import com.jetbrains.rider.plugins.robustyaml.lookup.RobustPrototypeIndex
@@ -59,6 +60,10 @@ class RobustYamlReferenceContributor : PsiReferenceContributor() {
         registrar.registerReferenceProvider(
             PlatformPatterns.psiElement(YAMLKeyValue::class.java),
             TypeTagReferenceProvider,
+        )
+        registrar.registerReferenceProvider(
+            PlatformPatterns.psiElement(YAMLKeyValue::class.java),
+            PrototypeKeyReferenceProvider,
         )
         registrar.registerReferenceProvider(
             PlatformPatterns.psiElement(YAMLSequenceItem::class.java),
@@ -199,7 +204,7 @@ private object PrototypeIdReferenceProvider : PsiReferenceProvider() {
  * manipulator of its own, so the same reference serves both — Ctrl+click, Find Usages and rename
  * included.
  */
-class PrototypeIdReference(element: PsiElement) :
+open class PrototypeIdReference(element: PsiElement) :
     PsiReferenceBase<PsiElement>(element, ElementManipulators.getValueTextRange(element), true) {
 
     /**
@@ -222,15 +227,37 @@ class PrototypeIdReference(element: PsiElement) :
      * kinds), the attribute's for a guidebook embed, and the type of the field otherwise — the last
      * one only when the backend has already answered, since resolving must not wait for it.
      */
-    private fun expectedKind(): String? {
+    protected open fun expectedKind(): String? {
         (element as? XmlAttributeValue)?.let { return RobustGuidebook.kindOf(it) }
         val scalar = element as? YAMLScalar ?: return null
-        val key = RobustYamlContext.owningKey(scalar)
-        val declaration = RobustYamlContext.declarationAround(scalar)?.takeIf { !it.isComponent }
-        if (key != null && key.keyText == PARENT_KEY && declaration != null && key.parentMapping === declaration.mapping) {
-            return declaration.name
-        }
-        return RobustValidation.expectedKind(scalar)
+        return ownParentKind(scalar) ?: RobustValidation.expectedKind(scalar)
+    }
+
+    /**
+     * The kind as the index alone can tell it — what a search with a kind filters by. The backend is
+     * left out on purpose: a rename has to rewrite the same set of files whatever it has warmed up,
+     * so the type of the field comes from the name of its key, the way [RobustDataFields.namesPrototype]
+     * decides the reference exists at all. Null when the index cannot say: `proto:` and its kin mean
+     * an id by convention and name any kind, and a name its declarations disagree on names none.
+     */
+    open fun indexedKind(): String? {
+        (element as? XmlAttributeValue)?.let { return RobustGuidebook.kindOf(it) }
+        val scalar = element as? YAMLScalar ?: return null
+        ownParentKind(scalar)?.let { return it }
+        val key = RobustYamlContext.owningKey(scalar) ?: return null
+        // The owner first: it is exact where the name is only a consensus, and it answers for the
+        // names the consensus gives up on (`rules:` of a game preset).
+        RobustDataFields.ownedKind(key)?.let { return it }
+        RobustDataFields.indexedKind(scalar.project, key.keyText)?.let { return it }
+        val owner = RobustYamlContext.mappingOwner(key) ?: return null
+        return RobustDataFields.indexedValueKind(scalar.project, owner.keyText)
+    }
+
+    /** `parent:` of a declaration names its own kind: inheritance never crosses kinds. */
+    private fun ownParentKind(scalar: YAMLScalar): String? {
+        val key = RobustYamlContext.owningKey(scalar) ?: return null
+        val declaration = RobustYamlContext.declarationAround(scalar)?.takeIf { !it.isComponent } ?: return null
+        return declaration.name.takeIf { key.keyText == PARENT_KEY && key.parentMapping === declaration.mapping }
     }
 
     /**
@@ -239,6 +266,37 @@ class PrototypeIdReference(element: PsiElement) :
      * usages of every other declaration, so the target is recognised by what it declares.
      */
     override fun isReferenceTo(element: PsiElement): Boolean = RobustYamlContext.declaresId(element, value)
+}
+
+/**
+ * The key of a dictionary whose keys name prototypes — see [RobustDictionaryKeys] for when they do.
+ * The carrier is the key-value: a key is a bare token with no PSI of its own, and the manipulator of
+ * a key-value (`YAMLKeyValueKeyManipulator`) is the one that reads and writes the key, so the range,
+ * the value and the rename all come from the base class unchanged.
+ */
+private object PrototypeKeyReferenceProvider : PsiReferenceProvider() {
+    override fun getReferencesByElement(
+        element: PsiElement,
+        context: ProcessingContext,
+    ): Array<PsiReference> {
+        val keyValue = element as? YAMLKeyValue ?: return PsiReference.EMPTY_ARRAY
+        val kind = RobustDictionaryKeys.kindOfKey(keyValue) ?: return PsiReference.EMPTY_ARRAY
+        return arrayOf(PrototypeKeyReference(keyValue, kind))
+    }
+}
+
+/**
+ * A key naming a prototype of [kind]. Unlike a value it knows its kind for certain — that is the
+ * condition it exists under — so it claims only declarations of that kind: renaming the entity
+ * `Zombie` must leave the game preset `Zombie:` under `weights:` alone.
+ */
+class PrototypeKeyReference(keyValue: YAMLKeyValue, val kind: String) : PrototypeIdReference(keyValue) {
+    override fun expectedKind(): String = kind
+
+    override fun indexedKind(): String = kind
+
+    override fun isReferenceTo(element: PsiElement): Boolean =
+        super.isReferenceTo(element) && RobustYamlContext.declarationAround(element)?.name == kind
 }
 
 private object PrototypeKindReferenceProvider : PsiReferenceProvider() {
